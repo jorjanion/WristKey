@@ -318,6 +318,18 @@ impl AppleContinuityFrame {
             )
     }
 
+    /// Returns true only when the watch explicitly signals it is locked, on a charger,
+    /// or removed from the wrist (as opposed to merely being idle/screen-off while worn).
+    pub fn is_explicitly_off_wrist(&self) -> bool {
+        match self.message_type {
+            TYPE_MAGIC_SWITCH => !self.is_on_wrist,
+            TYPE_NEARBY_INFO => {
+                self.is_locked || self.action_code == Some(ACTION_AUDIO_PLAYING_LOCKED)
+            }
+            _ => false,
+        }
+    }
+
     /// Returns true if this frame is confirmed to originate from an Apple Watch:
     /// - Magic Switch frame (0x0B)
     /// - Nearby Info (0x10) with On-Wrist action code (0x0A) or Auto-Unlock capability flags (0xC0)
@@ -532,5 +544,32 @@ mod tests {
         assert_eq!(frame.action_code, Some(ACTION_IDLE));
         assert!(!frame.is_confirmed_apple_watch());
         assert!(frame.is_nearby_info_candidate());
+    }
+
+    #[test]
+    fn test_explicitly_off_wrist_vs_idle_screen_off() {
+        // Unlocked idle (screen off while worn) -> NOT explicitly off-wrist
+        let idle = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x44, 0x11, 0x22, 0x33]).unwrap();
+        assert!(!idle.is_explicitly_off_wrist());
+
+        // Unlocked screen on -> NOT explicitly off-wrist
+        let screen_on = AppleContinuityFrame::parse(&[0x10, 0x05, 0x17, 0x44, 0x11, 0x22, 0x33]).unwrap();
+        assert!(!screen_on.is_explicitly_off_wrist());
+
+        // Passcode locked -> explicitly off-wrist
+        let locked = AppleContinuityFrame::parse(&[0x10, 0x05, 0x03, 0x64, 0x11, 0x22, 0x33]).unwrap();
+        assert!(locked.is_explicitly_off_wrist());
+
+        // On charger (0x05) -> explicitly off-wrist
+        let charger = AppleContinuityFrame::parse(&[0x10, 0x07, 0x35, 0x1F, 0x1F, 0x66, 0xAD, 0x73, 0x28]).unwrap();
+        assert!(charger.is_explicitly_off_wrist());
+
+        // Magic Switch off wrist (0x03) -> explicitly off-wrist
+        let magic_off = AppleContinuityFrame::parse(&[0x0B, 0x03, 0xC4, 0xB5, 0x03]).unwrap();
+        assert!(magic_off.is_explicitly_off_wrist());
+
+        // Magic Switch on wrist (0x3F) -> NOT explicitly off-wrist
+        let magic_on = AppleContinuityFrame::parse(&[0x0B, 0x03, 0xC4, 0xB5, 0x3F]).unwrap();
+        assert!(!magic_on.is_explicitly_off_wrist());
     }
 }
