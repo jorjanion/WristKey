@@ -3,13 +3,27 @@ pub const CLSID_WRISTKEY_CREDPROV_STR: &str = "{B62F0510-9E14-4E38-96FA-8656641A
 #[cfg(windows)]
 mod provider {
     use super::CLSID_WRISTKEY_CREDPROV_STR;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use windows::core::{GUID, HRESULT, PCWSTR};
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Registry::*;
     use wristkey_core::ipc::{send_ipc_request, IpcRequest, IpcResponse};
 
     pub static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
+    static DLL_HMODULE: AtomicIsize = AtomicIsize::new(0);
+
+    #[no_mangle]
+    pub extern "system" fn DllMain(
+        hinst_dll: HMODULE,
+        fdw_reason: u32,
+        _lpv_reserved: *mut core::ffi::c_void,
+    ) -> BOOL {
+        if fdw_reason == 1 {
+            // DLL_PROCESS_ATTACH
+            DLL_HMODULE.store(hinst_dll.0 as isize, Ordering::SeqCst);
+        }
+        BOOL(1)
+    }
 
     // {B62F0510-9E14-4E38-96FA-8656641A5C41}
     pub const CLSID_WRISTKEY_CREDPROV: GUID = GUID::from_u128(0xB62F0510_9E14_4E38_96FA_8656641A5C41);
@@ -71,8 +85,14 @@ mod provider {
             None,
         ).is_ok() {
             let mut dll_path_buf = [0u16; 512];
+            let hmod = DLL_HMODULE.load(Ordering::SeqCst);
+            let hmod_opt = if hmod != 0 {
+                Some(HMODULE(hmod as _))
+            } else {
+                None
+            };
             let len = windows::Win32::System::LibraryLoader::GetModuleFileNameW(
-                None,
+                hmod_opt,
                 &mut dll_path_buf,
             );
             if len > 0 {
@@ -81,7 +101,7 @@ mod provider {
                     None,
                     None,
                     REG_SZ,
-                    Some(std::slice::from_raw_parts(dll_path_buf.as_ptr() as *const u8, len as usize * 2)),
+                    Some(std::slice::from_raw_parts(dll_path_buf.as_ptr() as *const u8, (len as usize + 1) * 2)),
                 );
             }
 

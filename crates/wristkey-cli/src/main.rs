@@ -13,7 +13,7 @@ use wristkey_core::{
 #[command(
     name = "wristkey-cli",
     author = "Jorge",
-    version = "0.3.0",
+    version = env!("CARGO_PKG_VERSION"),
     about = "WristKey CLI: Apple Watch proximity BLE scanner, IRK pairing, and session unlock manager"
 )]
 struct Args {
