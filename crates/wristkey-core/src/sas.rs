@@ -10,13 +10,13 @@ impl LockScreenController {
         #[cfg(windows)]
         {
             use windows::Win32::System::Power::{
-                SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+                SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
             };
             use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-            // 1. Force screen on via Power Manager
+            // 1. Wake screen once via Power Manager (without ES_CONTINUOUS so sleep is not permanently inhibited)
             unsafe {
-                SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_CONTINUOUS);
+                SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
             }
             debug!("Requested display power-on via SetThreadExecutionState.");
 
@@ -72,10 +72,11 @@ impl LockScreenController {
         }
     }
 
-    /// Dynamically loads `sas.dll` and invokes `SendSAS(FALSE)` to simulate Ctrl+Alt+Del.
+    /// Dynamically loads `sas.dll` and invokes `SendSAS(TRUE)` as the current user.
     #[cfg(windows)]
     fn try_send_sas() -> bool {
         use windows::core::{s, w};
+        use windows::Win32::Foundation::FreeLibrary;
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
         unsafe {
@@ -87,13 +88,16 @@ impl LockScreenController {
             type SendSasFn = unsafe extern "system" fn(i32);
             let proc = GetProcAddress(h_module, s!("SendSAS"));
 
-            if let Some(send_sas_ptr) = proc {
+            let sent = if let Some(send_sas_ptr) = proc {
                 let send_sas: SendSasFn = std::mem::transmute(send_sas_ptr);
-                send_sas(0); // 0 = AsUser: FALSE (simulate hardware SAS)
+                send_sas(1); // 1 = AsUser: TRUE (user session)
                 true
             } else {
                 false
-            }
+            };
+
+            let _ = FreeLibrary(h_module);
+            sent
         }
     }
 }
