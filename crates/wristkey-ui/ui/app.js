@@ -15,6 +15,7 @@ async function invoke(cmd, args = {}) {
 let currentStep = 1;
 let isScanning = true;
 let selectedMac = localStorage.getItem("wristkey_selected_mac") || null;
+let targetIrkHex = localStorage.getItem("wristkey_target_irk") || null;
 let unlockThreshold = parseInt(localStorage.getItem("wristkey_unlock_thresh")) || -58;
 let lockThreshold = parseInt(localStorage.getItem("wristkey_lock_thresh")) || -80;
 let currentRssi = -58.0;
@@ -34,7 +35,8 @@ async function syncEngineSettings() {
                 require_on_wrist: requireWristEnabled,
                 lock_threshold_dbm: lockThreshold,
                 unlock_threshold_dbm: unlockThreshold,
-                tracked_mac: selectedMac
+                tracked_mac: selectedMac,
+                target_irk_hex: targetIrkHex || null
             }
         });
     } catch (_) {}
@@ -52,6 +54,14 @@ async function loadEngineSettings() {
             if (s.tracked_mac) {
                 selectedMac = s.tracked_mac;
                 localStorage.setItem("wristkey_selected_mac", selectedMac);
+            }
+            if (s.target_irk_hex) {
+                targetIrkHex = s.target_irk_hex;
+                localStorage.setItem("wristkey_target_irk", targetIrkHex);
+            }
+            const inputIrk = document.getElementById("input-irk");
+            if (inputIrk && targetIrkHex) {
+                inputIrk.value = targetIrkHex;
             }
             localStorage.setItem("wristkey_auto_lock", autoLockEnabled);
             localStorage.setItem("wristkey_auto_unlock", autoUnlockEnabled);
@@ -82,6 +92,7 @@ async function loadEngineSettings() {
 document.addEventListener("DOMContentLoaded", () => {
     initNavigation();
     initScannerControls();
+    initIrkControls();
     initCalibrationSliders();
     initVaultHandlers();
     initDashboardHandlers();
@@ -300,13 +311,19 @@ function renderDiscoveredDevices(devices) {
         return;
     }
 
-    // Sort: highest RSSI first
-    devices.sort((a, b) => b.rssi - a.rssi);
-
-    // Auto-select the strongest watch (user's watch at desk) if none selected
-    if (!selectedMac || !devices.some(d => d.mac === selectedMac)) {
+    // Keep backend priority order (IRK match -> confirmed watch -> on wrist -> RSSI)
+    // Auto-select only when an IRK-matched watch appears or when no device is selected yet.
+    const irkMatch = devices.find(d => d.irk_matched);
+    if (irkMatch && selectedMac !== irkMatch.mac) {
+        selectedMac = irkMatch.mac;
+        currentRssi = irkMatch.rssi;
+        localStorage.setItem("wristkey_selected_mac", selectedMac);
+        syncEngineSettings();
+    } else if (!selectedMac) {
         selectedMac = devices[0].mac;
         currentRssi = devices[0].rssi;
+        localStorage.setItem("wristkey_selected_mac", selectedMac);
+        syncEngineSettings();
     }
 
     // Remove any items that are no longer active
@@ -342,15 +359,29 @@ function renderDiscoveredDevices(devices) {
         const isSelected = selectedMac === dev.mac;
         item.className = `device-item ${isSelected ? "selected" : ""} ${isClosestWatch ? "is-closest" : ""}`;
 
-        const closestBadge = isClosestWatch ? `<span class="badge-closest">${t("step1.badge_your_watch")}</span>` : '';
+        let badgeHtml = "";
+        if (dev.irk_matched) {
+            badgeHtml = `<span class="badge-closest" style="background: var(--success); color: #000;">${t("step1.badge_irk_verified")}</span>`;
+        } else if (isClosestWatch && dev.is_confirmed_watch && dev.on_wrist) {
+            badgeHtml = `<span class="badge-closest">${t("step1.badge_your_watch")}</span>`;
+        }
+
+        let statusDesc = "";
+        if (dev.is_confirmed_watch && dev.on_wrist) {
+            statusDesc = t("step1.detected_on_wrist");
+        } else if (dev.is_confirmed_watch) {
+            statusDesc = `${t("step1.status_idle_off_wrist")} (${dev.action_label || dev.frame_type})`;
+        } else {
+            statusDesc = `${t("step1.status_candidate")} (${dev.action_label || dev.frame_type})`;
+        }
 
         item.innerHTML = `
             <div>
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
                     <span class="badge-watch">⌚ ${dev.name}</span>
-                    ${closestBadge}
+                    ${badgeHtml}
                 </div>
-                <div style="font-size: 11.5px; color: var(--text-secondary); font-family: monospace;">${dev.mac} · ${t("step1.detected_on_wrist")}</div>
+                <div style="font-size: 11.5px; color: var(--text-secondary); font-family: monospace;">${dev.mac} · ${statusDesc}</div>
             </div>
             <div style="text-align: right;">
                 <div class="proximity-tag ${signal.colorClass}">
@@ -362,6 +393,105 @@ function renderDiscoveredDevices(devices) {
 
         list.appendChild(item);
     });
+}
+
+function initIrkControls() {
+    const inputIrk = document.getElementById("input-irk");
+    const btnSaveIrk = document.getElementById("btn-save-irk");
+    const btnClearIrk = document.getElementById("btn-clear-irk");
+    const btnReadRegistry = document.getElementById("btn-read-registry-irks");
+    const feedback = document.getElementById("irk-feedback");
+    const regList = document.getElementById("registry-irk-list");
+
+    if (inputIrk && targetIrkHex) {
+        inputIrk.value = targetIrkHex;
+    }
+
+    if (btnSaveIrk && inputIrk) {
+        btnSaveIrk.addEventListener("click", async () => {
+            const raw = inputIrk.value.trim();
+            try {
+                await invoke("verify_irk", { irk: raw });
+                targetIrkHex = raw;
+                localStorage.setItem("wristkey_target_irk", targetIrkHex);
+                await syncEngineSettings();
+                if (feedback) {
+                    feedback.innerHTML = `<span style="color: var(--success);">${t("step1.irk_saved")}</span>`;
+                }
+            } catch (err) {
+                if (feedback) {
+                    feedback.innerHTML = `<span style="color: var(--danger);">${t("step1.irk_invalid", { err })}</span>`;
+                }
+            }
+        });
+    }
+
+    if (btnClearIrk) {
+        btnClearIrk.addEventListener("click", async () => {
+            targetIrkHex = null;
+            localStorage.removeItem("wristkey_target_irk");
+            if (inputIrk) inputIrk.value = "";
+            await syncEngineSettings();
+            if (feedback) {
+                feedback.innerHTML = `<span style="color: var(--text-secondary);">${t("step1.irk_cleared")}</span>`;
+            }
+        });
+    }
+
+    if (btnReadRegistry) {
+        btnReadRegistry.addEventListener("click", async () => {
+            if (regList) regList.innerHTML = "";
+            try {
+                const keys = await invoke("query_registry_keys");
+                const irkKeys = Array.isArray(keys) ? keys.filter(k => k.irk_hex) : [];
+                if (irkKeys.length === 0) {
+                    if (feedback) {
+                        feedback.innerHTML = `<span style="color: var(--text-secondary);">${t("step1.irk_none_found")}</span>`;
+                    }
+                    return;
+                }
+                if (feedback) {
+                    feedback.innerHTML = `<span style="color: var(--success);">${t("step1.irk_found_count", { count: irkKeys.length })}</span>`;
+                }
+                if (regList) {
+                    irkKeys.forEach(k => {
+                        const chip = document.createElement("button");
+                        chip.type = "button";
+                        chip.className = "btn btn-secondary btn-sm";
+                        chip.style.width = "auto";
+                        chip.style.fontSize = "11.5px";
+                        chip.textContent = `${k.device_mac} (${k.irk_hex.slice(0, 8)}...)`;
+                        chip.addEventListener("click", () => {
+                            if (inputIrk) {
+                                inputIrk.value = k.irk_hex;
+                                inputIrk.focus();
+                            }
+                        });
+                        regList.appendChild(chip);
+                    });
+                }
+            } catch (err) {
+                const isAdmin = await invoke("is_running_as_admin").catch(() => false);
+                if (feedback) {
+                    if (!isAdmin) {
+                        feedback.innerHTML = `<span style="color: var(--warning);">${t("step1.irk_admin_needed")}</span> `;
+                        const btnAdmin = document.createElement("button");
+                        btnAdmin.type = "button";
+                        btnAdmin.className = "btn btn-secondary btn-sm";
+                        btnAdmin.style.width = "auto";
+                        btnAdmin.style.marginLeft = "6px";
+                        btnAdmin.textContent = t("step1.btn_relaunch_admin");
+                        btnAdmin.addEventListener("click", () => {
+                            invoke("relaunch_as_admin").catch(() => {});
+                        });
+                        feedback.appendChild(btnAdmin);
+                    } else {
+                        feedback.innerHTML = `<span style="color: var(--danger);">${err}</span>`;
+                    }
+                }
+            }
+        });
+    }
 }
 
 // Step 2: Distance Calibration Sliders & Thresholds

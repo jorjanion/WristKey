@@ -102,7 +102,7 @@
                 </div>
 
                 <div class="device-list-container">
-                    <h3 data-i18n="step1.list_heading">Apple Watch detected on wrist</h3>
+                    <h3 data-i18n="step1.list_heading">Nearby Apple Watch &amp; Continuity candidates</h3>
                     <div id="device-list" class="device-list">
                         <div class="empty-state">
                             <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;" data-i18n="step1.empty_title">Searching for your Apple Watch on your wrist...</div>
@@ -112,6 +112,21 @@
                         </div>
                     </div>
                 </div>
+
+                <details id="irk-panel" class="card" style="margin-top: 12px; padding: 14px 18px;">
+                    <summary style="cursor: pointer; font-size: 13px; font-weight: 600;" data-i18n="step1.irk_summary">Advanced: Exact watch identification with IRK (Recommended in offices)</summary>
+                    <p style="font-size: 12px; color: var(--text-secondary); margin: 10px 0;" data-i18n="step1.irk_desc">
+                        If multiple Apple Watches are nearby or your watch is not confirmed automatically, bind its 32-character Identity Resolving Key (IRK) so WristKey tracks only your watch across MAC rotations.
+                    </p>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                        <input type="text" id="input-irk" class="text-input" style="flex: 1; min-width: 240px; font-family: monospace;" placeholder="32-char hex IRK (e.g. ec0234a3...)" data-i18n-ph="step1.irk_ph">
+                        <button id="btn-save-irk" type="button" class="btn btn-primary btn-sm" data-i18n="step1.btn_save_irk">Save IRK</button>
+                        <button id="btn-clear-irk" type="button" class="btn btn-secondary btn-sm" style="width: auto;" data-i18n="step1.btn_clear_irk">Clear</button>
+                        <button id="btn-read-registry-irks" type="button" class="btn btn-secondary btn-sm" style="width: auto;" data-i18n="step1.btn_read_registry">Read from Windows</button>
+                    </div>
+                    <div id="irk-feedback" style="font-size: 12px; margin-top: 8px;"></div>
+                    <div id="registry-irk-list" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;"></div>
+                </details>
 
                 <div class="step-footer">
                     <div></div>
