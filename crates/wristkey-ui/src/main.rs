@@ -26,6 +26,7 @@ pub struct DiscoveredDeviceDto {
     pub rssi: i16,
     pub on_wrist: bool,
     pub is_unlocked: bool,
+    pub explicitly_off_wrist: bool,
     pub frame_type: String,
     pub action_label: String,
     pub raw_hex: String,
@@ -43,6 +44,7 @@ pub struct ProximityReadingDto {
     pub is_confirmed_watch: bool,
     pub on_wrist: bool,
     pub is_unlocked: bool,
+    pub explicitly_off_wrist: bool,
     pub rssi: f32,
     pub smoothed_rssi: f32,
     pub distance_meters: f32,
@@ -183,6 +185,11 @@ fn get_discovered_devices() -> Vec<DiscoveredDeviceDto> {
 #[tauri::command]
 fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
     let now = Instant::now();
+    let unlock_threshold_dbm = ENGINE_SETTINGS
+        .lock()
+        .map(|s| s.unlock_threshold_dbm as f32)
+        .unwrap_or(-58.0);
+
     if let Ok(lock) = DEVICES.lock() {
         // If an IRK is configured and a matching watch is in range, always prefer the most recently seen IRK match.
         // This handles 15-minute RPA rotation deterministically and ignores coworkers' watches.
@@ -250,7 +257,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
             let distance_meters = (10.0_f32).powf(ratio).clamp(0.3, 8.0);
 
             let is_lost = elapsed_secs > 25.0 || effective_rssi <= -85.0;
-            let is_near = effective_rssi >= -62.0 && !is_lost;
+            let is_near = effective_rssi >= unlock_threshold_dbm && !is_lost;
 
             // ON-WRIST REAL-TIME VALIDITY:
             // 1. If the watch explicitly transmitted an off-wrist/locked/charging frame (entry.device.on_wrist == false),
@@ -287,6 +294,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
                 is_confirmed_watch: entry.device.is_confirmed_watch,
                 on_wrist: display_on_wrist,
                 is_unlocked: display_unlocked,
+                explicitly_off_wrist: entry.device.explicitly_off_wrist || !is_active_unlocked,
                 rssi: effective_rssi,
                 smoothed_rssi: effective_rssi,
                 distance_meters,
@@ -304,6 +312,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
         is_confirmed_watch: false,
         on_wrist: false,
         is_unlocked: false,
+        explicitly_off_wrist: false,
         rssi: -88.0,
         smoothed_rssi: -88.0,
         distance_meters: 8.0,
@@ -640,7 +649,7 @@ fn start_background_scanner() {
 
                         let smoothed_rssi_f32 = smooth_rssi(prev_rssi, event.rssi);
 
-                        let (on_wrist, is_unlocked, is_confirmed_watch, frame_desc, action_label, raw_hex, device_class) =
+                        let (on_wrist, is_unlocked, explicitly_off_wrist, is_confirmed_watch, frame_desc, action_label, raw_hex, device_class) =
                             if let Some(ref frame) = event.apple_frame {
                                 let is_state_frame = frame.message_type == TYPE_NEARBY_INFO
                                     || frame.message_type == TYPE_MAGIC_SWITCH;
@@ -654,6 +663,7 @@ fn start_background_scanner() {
                                 } else {
                                     !frame.is_locked
                                 };
+                                let explicitly_off_wrist = frame.is_explicitly_off_wrist();
                                 let confirmed =
                                     irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
                                 let frame_desc = format!(
@@ -668,6 +678,7 @@ fn start_background_scanner() {
                                 (
                                     on_wrist,
                                     is_unlocked,
+                                    explicitly_off_wrist,
                                     confirmed,
                                     frame_desc,
                                     action_label,
@@ -679,6 +690,7 @@ fn start_background_scanner() {
                                 (
                                     prev_on_wrist.unwrap_or(true),
                                     prev_unlocked.unwrap_or(true),
+                                    false,
                                     true,
                                     "BLE (IRK)".to_string(),
                                     event
@@ -729,6 +741,7 @@ fn start_background_scanner() {
                             rssi: smoothed_rssi_f32.round() as i16,
                             on_wrist,
                             is_unlocked,
+                            explicitly_off_wrist,
                             frame_type: frame_desc,
                             action_label,
                             raw_hex,
@@ -772,22 +785,35 @@ fn get_engine_settings() -> EngineSettings {
 
 #[tauri::command]
 fn update_engine_settings(new_settings: EngineSettings) -> Result<(), String> {
-    let new_resolver = new_settings
+    let old_irk = ENGINE_SETTINGS
+        .lock()
+        .ok()
+        .and_then(|g| g.target_irk_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+
+    let new_irk = new_settings
         .target_irk_hex
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(IrkResolver::from_hex)
-        .transpose()
-        .map_err(|e| e.to_string())?;
+        .map(str::to_string);
 
-    if let Ok(mut resolver_guard) = IRK_RESOLVER.lock() {
-        *resolver_guard = new_resolver;
-    }
+    let irk_changed = old_irk != new_irk;
 
-    if let Ok(mut devices_guard) = DEVICES.lock() {
-        for entry in devices_guard.values_mut() {
-            entry.device.irk_matched = false;
+    if irk_changed {
+        let new_resolver = new_irk
+            .as_deref()
+            .map(IrkResolver::from_hex)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+
+        if let Ok(mut resolver_guard) = IRK_RESOLVER.lock() {
+            *resolver_guard = new_resolver;
+        }
+
+        if let Ok(mut devices_guard) = DEVICES.lock() {
+            for entry in devices_guard.values_mut() {
+                entry.device.irk_matched = false;
+            }
         }
     }
 
@@ -821,14 +847,19 @@ fn start_native_proximity_engine() {
             let currently_locked = is_workstation_locked();
 
             // ARMING LOGIC:
-            // Protection ONLY arms when the user's watch is confirmed on wrist and unlocked in desk proximity.
-            // When resting on the charging dock or table (off-wrist), it will NEVER arm!
+            // Respect require_on_wrist setting so Series 9 / candidate devices can also arm when require_on_wrist is disabled.
             if !session_armed {
-                if reading.is_near && reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked {
+                let can_arm = if settings.require_on_wrist {
+                    reading.is_near && reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked
+                } else {
+                    reading.is_near && !reading.is_lost
+                };
+                if can_arm {
                     session_armed = true;
                     log::info!(
-                        "[NATIVE ENGINE] Session ARMED: Apple Watch confirmed on-wrist at desk ({:.1} dBm). Active protection online!",
-                        reading.rssi
+                        "[NATIVE ENGINE] Session ARMED (RSSI: {:.1} dBm, require_on_wrist={}). Active protection online!",
+                        reading.rssi,
+                        settings.require_on_wrist
                     );
                 }
             }
@@ -843,9 +874,10 @@ fn start_native_proximity_engine() {
                 && now >= lock_cooldown_until
             {
                 // What constitutes being "Away"?
-                // 1. Explicit Off-Wrist: watch is confirmed off-wrist/charging or passcode-locked
+                // 1. Explicit Off-Wrist: watch explicitly reported passcode lock, charger, or off-wrist
+                //    (do NOT trigger immediate off-wrist lock simply because the watch screen went idle)
                 let explicit_off_wrist = settings.require_on_wrist
-                    && (!reading.on_wrist || !reading.is_unlocked)
+                    && reading.explicitly_off_wrist
                     && reading.seconds_since_last_packet <= 6.0;
 
                 // 2. Physical Departure: device is lost or smoothed RSSI is below lock threshold
@@ -1035,6 +1067,7 @@ mod tests {
                 rssi,
                 on_wrist,
                 is_unlocked,
+                explicitly_off_wrist: !is_unlocked,
                 frame_type: "Nearby Info (0x10)".to_string(),
                 action_label: if on_wrist {
                     "Watch On Wrist & Unlocked".to_string()
@@ -1488,6 +1521,37 @@ mod tests {
         assert!(!reading_silent.on_wrist);
         assert!(!reading_silent.is_unlocked);
         assert!(reading_silent.device_name.contains("Sin señal reciente") || reading_silent.device_name.contains("Fuera de muñeca"));
+    }
+
+    #[test]
+    fn test_live_proximity_uses_calibrated_unlock_threshold() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mac = "AA:BB:CC:DD:EE:55".to_string();
+
+        let prev_thresh = ENGINE_SETTINGS.lock().unwrap().unlock_threshold_dbm;
+        ENGINE_SETTINGS.lock().unwrap().unlock_threshold_dbm = -68;
+
+        if let Ok(mut lock) = DEVICES.lock() {
+            lock.clear();
+            lock.insert(
+                mac.clone(),
+                make_entry(
+                    &mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -65,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
+            );
+        }
+
+        let reading = get_live_proximity(Some(mac));
+        ENGINE_SETTINGS.lock().unwrap().unlock_threshold_dbm = prev_thresh;
+
+        assert!(reading.is_near);
     }
 }
 
