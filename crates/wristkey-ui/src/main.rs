@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use wristkey_core::crypto::IrkResolver;
+use wristkey_core::continuity::{TYPE_FIND_MY, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO, TYPE_PROXIMITY_PAIRING};
+use wristkey_core::crypto::{format_mac, IrkResolver};
 use wristkey_core::dpapi::{CredentialVault, UserCredentials};
 use wristkey_core::ipc::IpcServer;
 use wristkey_core::lock::{is_workstation_locked, lock_workstation};
-use wristkey_core::registry::{read_paired_bluetooth_keys, PairedBluetoothKey};
+use wristkey_core::registry::{hex_encode, read_paired_bluetooth_keys, PairedBluetoothKey};
 use wristkey_core::sas::LockScreenController;
 use wristkey_core::scanner::BleScanner;
 
@@ -26,6 +27,9 @@ pub struct DiscoveredDeviceDto {
     pub on_wrist: bool,
     pub is_unlocked: bool,
     pub frame_type: String,
+    pub action_label: String,
+    pub raw_hex: String,
+    pub irk_matched: bool,
     pub is_watch_candidate: bool,
     pub is_confirmed_watch: bool,
     pub device_type: String,
@@ -70,6 +74,8 @@ pub struct EngineSettings {
     pub lock_threshold_dbm: i32,
     pub unlock_threshold_dbm: i32,
     pub tracked_mac: Option<String>,
+    #[serde(default)]
+    pub target_irk_hex: Option<String>,
 }
 
 impl Default for EngineSettings {
@@ -81,6 +87,7 @@ impl Default for EngineSettings {
             lock_threshold_dbm: -80,
             unlock_threshold_dbm: -58,
             tracked_mac: None,
+            target_irk_hex: None,
         }
     }
 }
@@ -119,8 +126,25 @@ fn save_settings(settings: &EngineSettings) {
 static ENGINE_SETTINGS: std::sync::LazyLock<Arc<Mutex<EngineSettings>>> =
     std::sync::LazyLock::new(|| Arc::new(Mutex::new(load_settings())));
 
+static IRK_RESOLVER: std::sync::LazyLock<Arc<Mutex<Option<IrkResolver>>>> =
+    std::sync::LazyLock::new(|| {
+        let initial = ENGINE_SETTINGS
+            .lock()
+            .ok()
+            .and_then(|s| s.target_irk_hex.as_deref().and_then(|h| IrkResolver::from_hex(h).ok()));
+        Arc::new(Mutex::new(initial))
+    });
+
 static DEVICES: std::sync::LazyLock<Arc<Mutex<HashMap<String, DeviceEntry>>>> =
     std::sync::LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
+
+fn compare_watch_priority(a: &DiscoveredDeviceDto, b: &DiscoveredDeviceDto) -> std::cmp::Ordering {
+    b.irk_matched
+        .cmp(&a.irk_matched)
+        .then_with(|| b.is_confirmed_watch.cmp(&a.is_confirmed_watch))
+        .then_with(|| b.on_wrist.cmp(&a.on_wrist))
+        .then_with(|| b.rssi.cmp(&a.rssi))
+}
 
 #[tauri::command]
 fn get_discovered_devices() -> Vec<DiscoveredDeviceDto> {
@@ -128,12 +152,12 @@ fn get_discovered_devices() -> Vec<DiscoveredDeviceDto> {
     let mut results = Vec::new();
 
     if let Ok(mut lock) = DEVICES.lock() {
-        // Drop devices not seen in the last 8 seconds
-        lock.retain(|_, entry| now.duration_since(entry.last_seen).as_secs() < 8);
+        // Drop devices not seen in the last 15 seconds
+        lock.retain(|_, entry| now.duration_since(entry.last_seen).as_secs() < 15);
 
         for entry in lock.values() {
-            // ONLY return Apple Watches detected on wrist in desk/room proximity (RSSI >= -82 dBm)
-            if entry.device.on_wrist && entry.device.rssi >= -82 {
+            // Return all nearby Apple Watch / Continuity watch candidates (including idle/screen-off)
+            if entry.device.rssi >= -88 {
                 let mut dev = entry.device.clone();
                 dev.last_seen_ms_ago = now.duration_since(entry.last_seen).as_millis() as u64;
                 results.push(dev);
@@ -142,20 +166,15 @@ fn get_discovered_devices() -> Vec<DiscoveredDeviceDto> {
     }
 
     // Sort order:
-    // 1. Confirmed Apple Watches FIRST
-    // 2. Confirmed on-wrist SECOND
-    // 3. Highest RSSI (closest to desk) THIRD
-    results.sort_by(|a, b| {
-        b.is_confirmed_watch
-            .cmp(&a.is_confirmed_watch)
-            .then_with(|| b.on_wrist.cmp(&a.on_wrist))
-            .then_with(|| b.rssi.cmp(&a.rssi))
-    });
+    // 1. IRK-matched watch FIRST
+    // 2. Confirmed Apple Watches SECOND
+    // 3. Confirmed on-wrist THIRD
+    // 4. Highest RSSI (closest to desk) FOURTH
+    results.sort_by(compare_watch_priority);
 
-    // The user explicitly requires that ONLY their Apple Watch appear in the scan:
-    // Strictly isolate the user's Apple Watch (the closest one at the desk).
-    if !results.is_empty() {
-        results.truncate(1);
+    // Keep up to 10 nearby candidates so coworkers' watches never mask the user's watch
+    if results.len() > 10 {
+        results.truncate(10);
     }
 
     results
@@ -165,21 +184,37 @@ fn get_discovered_devices() -> Vec<DiscoveredDeviceDto> {
 fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
     let now = Instant::now();
     if let Ok(lock) = DEVICES.lock() {
-        // Target tracking with seamless RPA MAC rotation handling:
-        let target = if let Some(ref m) = mac {
+        // If an IRK is configured and a matching watch is in range, always prefer the most recently seen IRK match.
+        // This handles 15-minute RPA rotation deterministically and ignores coworkers' watches.
+        let irk_target = lock
+            .values()
+            .filter(|e| e.device.irk_matched && e.device.rssi >= -88)
+            .max_by(|a, b| a.last_seen.cmp(&b.last_seen));
+
+        let pick_best = || {
+            let mut watches: Vec<_> = lock
+                .values()
+                .filter(|e| e.device.rssi >= -88)
+                .collect();
+            watches.sort_by(|a, b| compare_watch_priority(&a.device, &b.device));
+            watches.first().copied()
+        };
+
+        let target = if irk_target.is_some() {
+            irk_target
+        } else if let Some(ref m) = mac {
             if let Some(entry) = lock.get(m) {
                 let elapsed = now.duration_since(entry.last_seen).as_secs_f32();
-                // Allow RPA rotation handoff if the old MAC has been completely silent for >= 15 seconds
-                // AND a replacement confirmed Apple Watch is present at desk proximity (>= -65 dBm) on-wrist.
-                // Under NO circumstances should it hop between phone and watch!
-                if elapsed >= 15.0 {
+                // Allow RPA rotation handoff if the old MAC has been silent for >= 20 seconds
+                // AND a replacement confirmed on-wrist Apple Watch is present at desk proximity (>= -65 dBm).
+                if elapsed >= 20.0 {
                     let fresh_watch = lock
                         .values()
                         .filter(|e| {
                             e.device.mac != *m
                                 && e.device.is_confirmed_watch
                                 && e.device.on_wrist
-                                && now.duration_since(e.last_seen).as_secs_f32() < 2.5
+                                && now.duration_since(e.last_seen).as_secs_f32() < 3.0
                                 && e.device.rssi >= -65
                         })
                         .max_by(|a, b| a.device.rssi.cmp(&b.device.rssi));
@@ -189,39 +224,21 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
                     Some(entry)
                 }
             } else {
-                let mut watches: Vec<_> = lock
-                    .values()
-                    .filter(|e| e.device.on_wrist && e.device.rssi >= -82)
-                    .collect();
-                watches.sort_by(|a, b| {
-                    b.device.is_confirmed_watch
-                        .cmp(&a.device.is_confirmed_watch)
-                        .then_with(|| b.device.rssi.cmp(&a.device.rssi))
-                });
-                watches.first().copied()
+                pick_best()
             }
         } else {
-            let mut watches: Vec<_> = lock
-                .values()
-                .filter(|e| e.device.on_wrist && e.device.rssi >= -82)
-                .collect();
-            watches.sort_by(|a, b| {
-                b.device.is_confirmed_watch
-                    .cmp(&a.device.is_confirmed_watch)
-                    .then_with(|| b.device.rssi.cmp(&a.device.rssi))
-            });
-            watches.first().copied()
+            pick_best()
         };
 
         if let Some(entry) = target {
             let elapsed_secs = now.duration_since(entry.last_seen).as_secs_f32();
 
             // REAL-TIME SIGNAL FADE & SILENCE DECAY:
-            // 0s to 6.0s: Steady smoothed RSSI during active Bluetooth transmissions.
-            // > 6.0s: User walking away: fade at 2.5 dB/s.
-            // > 15.0s: Completely out of range or silent: triggers is_lost = true.
-            let effective_rssi = if elapsed_secs > 6.0 {
-                let fade = (elapsed_secs - 6.0) * 2.5;
+            // 0s to 8.0s: Steady smoothed RSSI during active Bluetooth transmissions.
+            // > 8.0s: User walking away: fade at 2.0 dB/s.
+            // > 25.0s: Completely out of range or silent: triggers is_lost = true.
+            let effective_rssi = if elapsed_secs > 8.0 {
+                let fade = (elapsed_secs - 8.0) * 2.0;
                 (entry.smoothed_rssi_f32 - fade).max(-88.0)
             } else {
                 entry.smoothed_rssi_f32
@@ -232,21 +249,21 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
             let ratio = (-58.0 - effective_rssi) / (10.0 * 2.4);
             let distance_meters = (10.0_f32).powf(ratio).clamp(0.3, 8.0);
 
-            let is_lost = elapsed_secs > 15.0 || effective_rssi <= -82.0;
+            let is_lost = elapsed_secs > 25.0 || effective_rssi <= -85.0;
             let is_near = effective_rssi >= -62.0 && !is_lost;
 
             // ON-WRIST REAL-TIME VALIDITY:
             // 1. If the watch explicitly transmitted an off-wrist/locked/charging frame (entry.device.on_wrist == false),
-            //    it is immediately recognized as off-wrist (0s delay!).
-            // 2. If the watch was confirmed on-wrist, keep it valid for up to 10.0s of silence while seated at desk.
-            let is_active_on_wrist = entry.device.on_wrist && elapsed_secs <= 10.0;
-            let is_active_unlocked = entry.device.is_unlocked && elapsed_secs <= 10.0;
+            //    it is immediately recognized as off-wrist (0s delay).
+            // 2. If the watch was confirmed on-wrist, keep it valid for up to 20.0s of silence while seated at desk.
+            let is_active_on_wrist = entry.device.on_wrist && elapsed_secs <= 20.0;
+            let is_active_unlocked = entry.device.is_unlocked && elapsed_secs <= 20.0;
 
             let (display_name, display_on_wrist, display_unlocked) = if is_lost {
                 ("Apple Watch (Sin señal / Fuera de alcance)".to_string(), false, false)
             } else if !entry.device.on_wrist {
                 ("Apple Watch (Bloqueado / Fuera de muñeca / En cargador)".to_string(), false, false)
-            } else if elapsed_secs > 10.0 {
+            } else if elapsed_secs > 20.0 {
                 ("Apple Watch (Sin señal reciente / Fuera de muñeca)".to_string(), false, false)
             } else {
                 (entry.device.name.clone(), is_active_on_wrist, is_active_unlocked)
@@ -546,6 +563,26 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn smooth_rssi(prev: Option<f32>, raw: i16) -> f32 {
+    let raw_f = raw as f32;
+    let Some(prev) = prev else {
+        return raw_f;
+    };
+    let diff = (raw_f - prev).abs();
+
+    // Outlier clamp for physical sanity: realistic RF multipath jump limit within 300ms is 12 dB.
+    let clamped_raw = if (raw_f - prev) > 12.0 {
+        prev + 12.0
+    } else if (prev - raw_f) > 12.0 {
+        prev - 12.0
+    } else {
+        raw_f
+    };
+
+    let alpha = if diff < 4.0 { 0.15 } else { 0.25 };
+    (prev * (1.0 - alpha)) + (clamped_raw * alpha)
+}
+
 fn start_background_scanner() {
     std::thread::spawn(|| {
         let mut scanner = BleScanner::new();
@@ -553,108 +590,167 @@ fn start_background_scanner() {
             Ok(rx) => {
                 log::info!("Live WinRT BLE scanner started for UI");
                 while let Ok(event) = rx.recv() {
-                    if let Some(frame) = event.apple_frame {
+                    let irk_matched = IRK_RESOLVER
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.as_ref().map(|r| r.matches_rpa(event.mac)))
+                        .unwrap_or(false);
+
+                    let mac_str = format_mac(event.mac);
+
+                    if !irk_matched {
+                        let Some(ref frame) = event.apple_frame else {
+                            continue;
+                        };
+
                         // Filter out non-watch Apple accessories: AirTags / Find My trackers, AirPods
-                        if frame.message_type == wristkey_core::continuity::TYPE_FIND_MY
-                            || frame.message_type == 0x12
-                            || frame.message_type == wristkey_core::continuity::TYPE_PROXIMITY_PAIRING
+                        if frame.message_type == TYPE_FIND_MY
+                            || frame.message_type == TYPE_PROXIMITY_PAIRING
                         {
                             continue;
                         }
 
-                        let mac_str = format!(
-                            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                            (event.mac >> 40) & 0xFF,
-                            (event.mac >> 32) & 0xFF,
-                            (event.mac >> 24) & 0xFF,
-                            (event.mac >> 16) & 0xFF,
-                            (event.mac >> 8) & 0xFF,
-                            event.mac & 0xFF
-                        );
+                        let was_already_watch = DEVICES
+                            .lock()
+                            .ok()
+                            .and_then(|lock| lock.get(&mac_str).map(|e| e.device.is_confirmed_watch))
+                            .unwrap_or(false);
 
-                        // STRICT APPLE WATCH ADMISSION:
-                        // Reject iPhones, iPads, Macs, and accessories.
-                        // Only confirmed Apple Watch frames are admitted.
-                        // Once a MAC is confirmed as an Apple Watch, subsequent continuity frames
-                        // (e.g. state changes, user interactions, or locking/charging) from that MAC are admitted.
-                        let was_already_watch = if let Ok(lock) = DEVICES.lock() {
-                            lock.get(&mac_str).map_or(false, |e| e.device.is_confirmed_watch)
-                        } else {
-                            false
-                        };
-
-                        if !frame.is_confirmed_apple_watch() && !was_already_watch {
+                        if !frame.is_confirmed_apple_watch()
+                            && !frame.is_nearby_info_candidate()
+                            && !was_already_watch
+                        {
                             continue;
                         }
+                    }
 
-                        if let Ok(mut lock) = DEVICES.lock() {
-                            let is_on_wrist = frame.is_on_wrist_and_unlocked;
-                            let is_confirmed_watch = was_already_watch || frame.is_confirmed_apple_watch();
+                    if let Ok(mut lock) = DEVICES.lock() {
+                        let (is_new, prev_on_wrist, prev_unlocked, was_confirmed, prev_rssi) =
+                            if let Some(existing) = lock.get(&mac_str) {
+                                (
+                                    false,
+                                    Some(existing.device.on_wrist),
+                                    Some(existing.device.is_unlocked),
+                                    existing.device.is_confirmed_watch,
+                                    Some(existing.smoothed_rssi_f32),
+                                )
+                            } else {
+                                (true, None, None, false, None)
+                            };
 
-                            let name = if is_on_wrist {
+                        let smoothed_rssi_f32 = smooth_rssi(prev_rssi, event.rssi);
+
+                        let (on_wrist, is_unlocked, is_confirmed_watch, frame_desc, action_label, raw_hex, device_class) =
+                            if let Some(ref frame) = event.apple_frame {
+                                let is_state_frame = frame.message_type == TYPE_NEARBY_INFO
+                                    || frame.message_type == TYPE_MAGIC_SWITCH;
+                                let on_wrist = if irk_matched && !is_state_frame {
+                                    prev_on_wrist.unwrap_or(true)
+                                } else {
+                                    frame.is_on_wrist_and_unlocked
+                                };
+                                let is_unlocked = if irk_matched && !is_state_frame {
+                                    prev_unlocked.unwrap_or(true)
+                                } else {
+                                    !frame.is_locked
+                                };
+                                let confirmed =
+                                    irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
+                                let frame_desc = format!(
+                                    "{} (0x{:02X})",
+                                    frame.message_type_name, frame.message_type
+                                );
+                                let action_label = frame
+                                    .action_name
+                                    .clone()
+                                    .unwrap_or_else(|| frame.message_type_name.clone());
+                                let raw_hex = hex_encode(&frame.raw_payload);
+                                (
+                                    on_wrist,
+                                    is_unlocked,
+                                    confirmed,
+                                    frame_desc,
+                                    action_label,
+                                    raw_hex,
+                                    frame.device_class,
+                                )
+                            } else {
+                                // Only reachable when irk_matched is true
+                                (
+                                    prev_on_wrist.unwrap_or(true),
+                                    prev_unlocked.unwrap_or(true),
+                                    true,
+                                    "BLE (IRK)".to_string(),
+                                    event
+                                        .local_name
+                                        .clone()
+                                        .unwrap_or_else(|| "IRK Match".to_string()),
+                                    String::new(),
+                                    None,
+                                )
+                            };
+
+                        let name = if irk_matched {
+                            if on_wrist {
+                                "Apple Watch (IRK verificado · En muñeca)".to_string()
+                            } else {
+                                "Apple Watch (IRK verificado · En reposo / Bloqueado)".to_string()
+                            }
+                        } else if is_confirmed_watch {
+                            if on_wrist {
                                 "Apple Watch (En tu muñeca y desbloqueado)".to_string()
                             } else {
                                 "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)".to_string()
-                            };
+                            }
+                        } else if let Some(ref local_name) = event.local_name {
+                            format!("{} (Candidato Apple)", local_name)
+                        } else {
+                            "Dispositivo Apple (Candidato Apple Watch)".to_string()
+                        };
 
-                            let frame_desc = format!("{} (0x{:02X})", frame.message_type_name, frame.message_type);
-
-                            // HIGH-PRECISION ADAPTIVE RSSI SMOOTHING:
-                            let raw_f = event.rssi as f32;
-                            let smoothed_rssi_f32 = if let Some(existing) = lock.get(&mac_str) {
-                                let prev = existing.smoothed_rssi_f32;
-                                let diff = (raw_f - prev).abs();
-
-                                // Outlier clamp for physical sanity:
-                                // Realistic RF multipath jump limit within 300ms is 12 dB.
-                                let clamped_raw = if (raw_f - prev) > 12.0 {
-                                    prev + 12.0
-                                } else if (prev - raw_f) > 12.0 {
-                                    prev - 12.0
-                                } else {
-                                    raw_f
-                                };
-
-                                // Balanced EMA filter:
-                                // Minimal noise (< 4 dBm): Alpha 0.15 for rock-solid stability at desk.
-                                // Movement / drops: Alpha 0.25 for smooth, natural transitions without false plunge.
-                                let alpha = if diff < 4.0 {
-                                    0.15
-                                } else {
-                                    0.25
-                                };
-
-                                (prev * (1.0 - alpha)) + (clamped_raw * alpha)
-                            } else {
-                                raw_f
-                            };
-
-                            let dto = DiscoveredDeviceDto {
-                                mac: mac_str.clone(),
-                                name,
-                                rssi: smoothed_rssi_f32.round() as i16,
-                                on_wrist: is_on_wrist,
-                                is_unlocked: !frame.is_locked,
-                                frame_type: frame_desc,
-                                is_watch_candidate: true,
-                                is_confirmed_watch,
-                                device_type: if is_confirmed_watch {
-                                    "apple_watch".to_string()
-                                } else {
-                                    "apple_candidate".to_string()
-                                },
-                                last_seen_ms_ago: 0,
-                            };
-
-                            lock.insert(
+                        if is_new || prev_on_wrist != Some(on_wrist) {
+                            log::info!(
+                                "BLE Watch state [{}]: rssi={} dBm, confirmed={}, irk={}, on_wrist={}, frame='{}', action='{}', dev_class={:?}, raw={}",
                                 mac_str,
-                                DeviceEntry {
-                                    device: dto,
-                                    last_seen: Instant::now(),
-                                    smoothed_rssi_f32,
-                                },
+                                event.rssi,
+                                is_confirmed_watch,
+                                irk_matched,
+                                on_wrist,
+                                frame_desc,
+                                action_label,
+                                device_class,
+                                raw_hex
                             );
                         }
+
+                        let dto = DiscoveredDeviceDto {
+                            mac: mac_str.clone(),
+                            name,
+                            rssi: smoothed_rssi_f32.round() as i16,
+                            on_wrist,
+                            is_unlocked,
+                            frame_type: frame_desc,
+                            action_label,
+                            raw_hex,
+                            irk_matched,
+                            is_watch_candidate: true,
+                            is_confirmed_watch,
+                            device_type: if is_confirmed_watch {
+                                "apple_watch".to_string()
+                            } else {
+                                "apple_candidate".to_string()
+                            },
+                            last_seen_ms_ago: 0,
+                        };
+
+                        lock.insert(
+                            mac_str,
+                            DeviceEntry {
+                                device: dto,
+                                last_seen: Instant::now(),
+                                smoothed_rssi_f32,
+                            },
+                        );
                     }
                 }
             }
@@ -676,6 +772,25 @@ fn get_engine_settings() -> EngineSettings {
 
 #[tauri::command]
 fn update_engine_settings(new_settings: EngineSettings) -> Result<(), String> {
+    let new_resolver = new_settings
+        .target_irk_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(IrkResolver::from_hex)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut resolver_guard) = IRK_RESOLVER.lock() {
+        *resolver_guard = new_resolver;
+    }
+
+    if let Ok(mut devices_guard) = DEVICES.lock() {
+        for entry in devices_guard.values_mut() {
+            entry.device.irk_matched = false;
+        }
+    }
+
     if let Ok(mut guard) = ENGINE_SETTINGS.lock() {
         *guard = new_settings.clone();
         save_settings(&new_settings);
@@ -805,15 +920,15 @@ fn start_ipc_server() {
 
         let reading = get_live_proximity(settings.tracked_mac.clone());
         let is_ready = !reading.is_lost
-            && reading.seconds_since_last_packet < 2.5
+            && reading.seconds_since_last_packet < 4.0
             && reading.rssi >= settings.unlock_threshold_dbm as f32
-            && (!settings.require_on_wrist || reading.is_confirmed_watch);
+            && (!settings.require_on_wrist || (reading.on_wrist && reading.is_unlocked));
 
         (
             is_ready,
             Some(reading.rssi as f64),
-            reading.is_confirmed_watch,
-            !reading.is_confirmed_watch,
+            reading.on_wrist,
+            !reading.is_unlocked,
         )
     });
 }
@@ -903,8 +1018,47 @@ mod tests {
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    fn make_entry(
+        mac: &str,
+        name: &str,
+        rssi: i16,
+        on_wrist: bool,
+        is_unlocked: bool,
+        is_confirmed_watch: bool,
+        irk_matched: bool,
+        age_ms: u64,
+    ) -> DeviceEntry {
+        DeviceEntry {
+            device: DiscoveredDeviceDto {
+                mac: mac.to_string(),
+                name: name.to_string(),
+                rssi,
+                on_wrist,
+                is_unlocked,
+                frame_type: "Nearby Info (0x10)".to_string(),
+                action_label: if on_wrist {
+                    "Watch On Wrist & Unlocked".to_string()
+                } else {
+                    "Idle User (Screen Off)".to_string()
+                },
+                raw_hex: "10051a44112233".to_string(),
+                irk_matched,
+                is_watch_candidate: true,
+                is_confirmed_watch,
+                device_type: if is_confirmed_watch {
+                    "apple_watch".to_string()
+                } else {
+                    "apple_candidate".to_string()
+                },
+                last_seen_ms_ago: age_ms,
+            },
+            last_seen: Instant::now() - std::time::Duration::from_millis(age_ms),
+            smoothed_rssi_f32: rssi as f32,
+        }
+    }
+
     #[test]
-    fn test_device_filtering_and_closest_watch_isolation() {
+    fn test_device_filtering_and_multi_watch_visibility() {
         let _guard = TEST_LOCK.lock().unwrap();
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
@@ -912,75 +1066,132 @@ mod tests {
             // 1. User's Apple Watch SE on wrist right at desk (-54 dBm)
             lock.insert(
                 "AA:BB:CC:DD:EE:01".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:01".to_string(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -54,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -54.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:01",
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -54,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
             );
 
-            // 2. Father's Apple Watch in adjacent room (-85 dBm)
+            // 2. Coworker's Apple Watch in office (-75 dBm)
             lock.insert(
                 "AA:BB:CC:DD:EE:02".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:02".to_string(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -85,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -85.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:02",
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -75,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
             );
 
-            // 3. Noise device: non-wrist device (e.g. iPhone)
+            // 3. Out-of-range device (-95 dBm)
             lock.insert(
                 "AA:BB:CC:DD:EE:03".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:03".to_string(),
-                        name: "iPhone (Continuity)".to_string(),
-                        rssi: -45,
-                        on_wrist: false,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: false,
-                        is_confirmed_watch: false,
-                        device_type: "apple_device".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -45.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:03",
+                    "Apple Watch (Lejos)",
+                    -95,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
             );
         }
 
         let discovered = get_discovered_devices();
 
-        // Must ONLY return 1 device: the user's Apple Watch!
-        // The non-wrist device is filtered out, and the distant father's watch is pruned.
-        assert_eq!(discovered.len(), 1);
+        // Both watches in range must be visible (no truncate(1)), sorted by RSSI, out-of-range pruned
+        assert_eq!(discovered.len(), 2);
         assert_eq!(discovered[0].mac, "AA:BB:CC:DD:EE:01");
+        assert_eq!(discovered[1].mac, "AA:BB:CC:DD:EE:02");
         assert!(discovered[0].on_wrist);
         assert!(discovered[0].is_confirmed_watch);
+    }
+
+    #[test]
+    fn test_series9_candidate_nearby_info_visible() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        if let Ok(mut lock) = DEVICES.lock() {
+            lock.clear();
+            lock.insert(
+                "AA:BB:CC:DD:EE:11".to_string(),
+                make_entry(
+                    "AA:BB:CC:DD:EE:11",
+                    "Dispositivo Apple (Candidato Apple Watch)",
+                    -56,
+                    false,
+                    true,
+                    false,
+                    false,
+                    0,
+                ),
+            );
+        }
+
+        let discovered = get_discovered_devices();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].mac, "AA:BB:CC:DD:EE:11");
+        assert!(!discovered[0].is_confirmed_watch);
+        assert_eq!(discovered[0].device_type, "apple_candidate");
+    }
+
+    #[test]
+    fn test_irk_matched_watch_prioritized_over_closer_foreign_watch() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let foreign_mac = "AA:BB:CC:DD:EE:21".to_string();
+        let irk_mac = "AA:BB:CC:DD:EE:22".to_string();
+
+        if let Ok(mut lock) = DEVICES.lock() {
+            lock.clear();
+            // Closer foreign watch (-48 dBm, no IRK)
+            lock.insert(
+                foreign_mac.clone(),
+                make_entry(
+                    &foreign_mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -48,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
+            );
+            // User's IRK-matched watch (-60 dBm)
+            lock.insert(
+                irk_mac.clone(),
+                make_entry(
+                    &irk_mac,
+                    "Apple Watch (IRK verificado · En muñeca)",
+                    -60,
+                    true,
+                    true,
+                    true,
+                    true,
+                    0,
+                ),
+            );
+        }
+
+        let discovered = get_discovered_devices();
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered[0].mac, irk_mac);
+        assert!(discovered[0].irk_matched);
+
+        let reading = get_live_proximity(Some(foreign_mac));
+        assert_eq!(reading.current_mac, irk_mac);
+        assert!((reading.rssi - (-60.0)).abs() < 0.1);
     }
 
     #[test]
@@ -991,22 +1202,7 @@ mod tests {
             lock.clear();
             lock.insert(
                 mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: mac.clone(),
-                        name: "Apple Watch (En tu muñeca)".to_string(),
-                        rssi: -58,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -58.0,
-                },
+                make_entry(&mac, "Apple Watch (En tu muñeca)", -58, true, true, true, false, 0),
             );
         }
 
@@ -1026,52 +1222,36 @@ mod tests {
 
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-
-            // Old MAC has gone silent (seen 65s ago, typical after 15m RPA rotation)
+            // Old MAC silent for 65s
             lock.insert(
                 old_mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: old_mac.clone(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -55,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 65000,
-                    },
-                    last_seen: Instant::now() - std::time::Duration::from_millis(65000),
-                    smoothed_rssi_f32: -55.0,
-                },
+                make_entry(
+                    &old_mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -55,
+                    true,
+                    true,
+                    true,
+                    false,
+                    65000,
+                ),
             );
-
-            // New rotated MAC started advertising on wrist (seen 0.3s ago at same desk distance)
+            // New rotated MAC advertising on wrist (seen 0.3s ago)
             lock.insert(
                 new_mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: new_mac.clone(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -54,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 300,
-                    },
-                    last_seen: Instant::now() - std::time::Duration::from_millis(300),
-                    smoothed_rssi_f32: -54.0,
-                },
+                make_entry(
+                    &new_mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -54,
+                    true,
+                    true,
+                    true,
+                    false,
+                    300,
+                ),
             );
         }
 
-        // Caller asks for old_mac, but old_mac rotated!
-        // System must seamlessly hand off to new_mac without decaying or dropping signal!
         let reading = get_live_proximity(Some(old_mac));
         assert_eq!(reading.current_mac, new_mac);
         assert_eq!(reading.is_confirmed_watch, true);
@@ -1081,35 +1261,34 @@ mod tests {
     }
 
     #[test]
-    fn test_locked_or_off_wrist_watch_not_discovered() {
+    fn test_locked_or_off_wrist_watch_visible_and_reported_off_wrist() {
         let _guard = TEST_LOCK.lock().unwrap();
+        let mac = "AA:BB:CC:DD:EE:04".to_string();
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-
-            // Watch on charger / off-wrist / locked
             lock.insert(
-                "AA:BB:CC:DD:EE:04".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:04".to_string(),
-                        name: "Apple Watch (Bloqueado / Fuera de muñeca)".to_string(),
-                        rssi: -50,
-                        on_wrist: false,
-                        is_unlocked: false,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -50.0,
-                },
+                mac.clone(),
+                make_entry(
+                    &mac,
+                    "Apple Watch (Bloqueado / Fuera de muñeca)",
+                    -50,
+                    false,
+                    false,
+                    true,
+                    false,
+                    0,
+                ),
             );
         }
 
         let discovered = get_discovered_devices();
-        assert_eq!(discovered.len(), 0);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].mac, mac);
+        assert!(!discovered[0].on_wrist);
+
+        let reading = get_live_proximity(Some(mac));
+        assert!(!reading.on_wrist);
+        assert!(!reading.is_unlocked);
     }
 
     #[test]
@@ -1117,26 +1296,18 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap();
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-
-            // Apple Watch SE (watchOS 10.6.2) worn on wrist, active user with screen on (0x07)
             lock.insert(
                 "AA:BB:CC:DD:EE:05".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:05".to_string(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -52,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -52.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:05",
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -52,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
             );
         }
 
@@ -1148,89 +1319,41 @@ mod tests {
     }
 
     #[test]
-    fn test_iphone_active_screen_on_not_discovered() {
+    fn test_desk_watch_wins_over_candidate_order() {
         let _guard = TEST_LOCK.lock().unwrap();
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-
-            // iPhone active with screen on on desk: not on wrist, rejected
-            lock.insert(
-                "AA:BB:CC:DD:EE:06".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:06".to_string(),
-                        name: "iPhone (Activo / Pantalla encendida)".to_string(),
-                        rssi: -42,
-                        on_wrist: false,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: false,
-                        is_confirmed_watch: false,
-                        device_type: "apple_device".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -42.0,
-                },
-            );
-        }
-
-        let discovered = get_discovered_devices();
-        assert_eq!(discovered.len(), 0);
-    }
-
-    #[test]
-    fn test_desk_watch_and_iphone_watch_wins_isolation() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        if let Ok(mut lock) = DEVICES.lock() {
-            lock.clear();
-
-            // User's Apple Watch SE on wrist at desk (-52 dBm)
             lock.insert(
                 "AA:BB:CC:DD:EE:07".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:07".to_string(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -52,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -52.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:07",
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -52,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
             );
-
-            // User's iPhone on desk with screen on (-44 dBm, slightly stronger RF)
             lock.insert(
                 "AA:BB:CC:DD:EE:08".to_string(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: "AA:BB:CC:DD:EE:08".to_string(),
-                        name: "Apple Watch (Detectado en escritorio)".to_string(),
-                        rssi: -44,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: false,
-                        device_type: "apple_candidate".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -44.0,
-                },
+                make_entry(
+                    "AA:BB:CC:DD:EE:08",
+                    "Dispositivo Apple (Candidato Apple Watch)",
+                    -44,
+                    false,
+                    true,
+                    false,
+                    false,
+                    0,
+                ),
             );
         }
 
-        // Even though iPhone has slightly higher raw RSSI, Confirmed Apple Watch on wrist MUST WIN!
+        // Confirmed Apple Watch on wrist must sort FIRST even if candidate has higher RSSI
         let discovered = get_discovered_devices();
-        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered.len(), 2);
         assert_eq!(discovered[0].mac, "AA:BB:CC:DD:EE:07");
         assert!(discovered[0].is_confirmed_watch);
     }
@@ -1243,68 +1366,46 @@ mod tests {
 
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-
-            // User walked away: user's watch went silent (seen 10s ago)
             lock.insert(
                 user_mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: user_mac.clone(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -58,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 10000,
-                    },
-                    last_seen: Instant::now() - std::time::Duration::from_millis(10000),
-                    smoothed_rssi_f32: -58.0,
-                },
+                make_entry(
+                    &user_mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -58,
+                    true,
+                    true,
+                    true,
+                    false,
+                    10000,
+                ),
             );
-
-            // Distant Apple Watch in adjacent room (father's watch, -81 dBm) is advertising continuously (seen 200ms ago)
             lock.insert(
                 distant_mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: distant_mac.clone(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -81,
-                        on_wrist: true,
-                        is_unlocked: true,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 200,
-                    },
-                    last_seen: Instant::now() - std::time::Duration::from_millis(200),
-                    smoothed_rssi_f32: -81.0,
-                },
+                make_entry(
+                    &distant_mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -81,
+                    true,
+                    true,
+                    true,
+                    false,
+                    200,
+                ),
             );
         }
 
-        // Caller tracks user_mac. The user walked away.
-        // It MUST NOT hijack distant_mac! It must stay on user_mac and decay signal!
         let reading = get_live_proximity(Some(user_mac.clone()));
         assert_eq!(reading.current_mac, user_mac);
         assert_ne!(reading.current_mac, distant_mac);
-        // Signal must have decayed because elapsed > 2.0s
         assert!(reading.rssi < -58.0);
     }
 
     #[test]
     fn test_iphone_with_screen_on_strictly_rejected_as_apple_watch() {
         use wristkey_core::continuity::AppleContinuityFrame;
-        // Raw Nearby Info packet from an active iPhone on the desk:
-        // Type 0x10, Len 0x05, Action 0x17 (Screen On with iCloud), Status 0x04 (Wi-Fi ON, Unlocked)
         let raw_iphone = vec![0x10, 0x05, 0x17, 0x04, 0xAA, 0xBB, 0xCC];
         let frame = AppleContinuityFrame::parse(&raw_iphone).expect("Must parse");
 
-        // An iPhone must NEVER be confirmed as an Apple Watch and must NEVER be on wrist!
         assert!(!frame.is_confirmed_apple_watch());
         assert!(!frame.is_on_wrist);
         assert!(!frame.is_on_wrist_and_unlocked);
@@ -1315,7 +1416,6 @@ mod tests {
     fn test_apple_watch_se_hardware_device_class_discovered_and_on_wrist() {
         let _guard = TEST_LOCK.lock().unwrap();
         use wristkey_core::continuity::AppleContinuityFrame;
-        // User's Apple Watch SE (watchOS 10.6.2) live capture packet:
         let raw_watch = vec![0x10, 0x07, 0x3B, 0x1F, 0x2E, 0xD6, 0xDB, 0x68, 0x28];
         let frame = AppleContinuityFrame::parse(&raw_watch).expect("Must parse Watch SE frame");
 
@@ -1328,22 +1428,16 @@ mod tests {
             lock.clear();
             lock.insert(
                 mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: mac.clone(),
-                        name: "Apple Watch (En tu muñeca y desbloqueado)".to_string(),
-                        rssi: -45,
-                        on_wrist: frame.is_on_wrist_and_unlocked,
-                        is_unlocked: !frame.is_locked,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: frame.is_confirmed_apple_watch(),
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 0,
-                    },
-                    last_seen: Instant::now(),
-                    smoothed_rssi_f32: -45.0,
-                },
+                make_entry(
+                    &mac,
+                    "Apple Watch (En tu muñeca y desbloqueado)",
+                    -45,
+                    frame.is_on_wrist_and_unlocked,
+                    !frame.is_locked,
+                    frame.is_confirmed_apple_watch(),
+                    false,
+                    0,
+                ),
             );
         }
 
@@ -1362,39 +1456,31 @@ mod tests {
 
         if let Ok(mut lock) = DEVICES.lock() {
             lock.clear();
-            // Watch on charger: Action 0x05 -> on_wrist = false
             lock.insert(
                 charger_mac.clone(),
-                DeviceEntry {
-                    device: DiscoveredDeviceDto {
-                        mac: charger_mac.clone(),
-                        name: "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)".to_string(),
-                        rssi: -44,
-                        on_wrist: false,
-                        is_unlocked: false,
-                        frame_type: "Nearby Info (0x10)".to_string(),
-                        is_watch_candidate: true,
-                        is_confirmed_watch: true,
-                        device_type: "apple_watch".to_string(),
-                        last_seen_ms_ago: 100,
-                    },
-                    last_seen: Instant::now() - std::time::Duration::from_millis(100),
-                    smoothed_rssi_f32: -44.0,
-                },
+                make_entry(
+                    &charger_mac,
+                    "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)",
+                    -44,
+                    false,
+                    false,
+                    true,
+                    false,
+                    100,
+                ),
             );
         }
 
-        // Live proximity reading MUST report on_wrist = false and off-wrist name!
         let reading = get_live_proximity(Some(charger_mac.clone()));
         assert!(!reading.on_wrist);
         assert!(!reading.is_unlocked);
         assert!(reading.device_name.contains("cargador") || reading.device_name.contains("Cargador"));
 
-        // When a watch goes silent for > 10.0 seconds:
+        // When a watch goes silent for > 20.0 seconds:
         if let Ok(mut lock) = DEVICES.lock() {
             if let Some(entry) = lock.get_mut(&charger_mac) {
-                entry.device.on_wrist = true; // Even if it was on wrist before!
-                entry.last_seen = Instant::now() - std::time::Duration::from_millis(11000);
+                entry.device.on_wrist = true;
+                entry.last_seen = Instant::now() - std::time::Duration::from_millis(21000);
             }
         }
 
