@@ -8,6 +8,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 pub const WRISTKEY_PIPE_NAME: &str = r"\\.\pipe\WristKeyUnlockPipe";
+pub const MAX_IPC_MESSAGE_LEN: usize = 64 * 1024;
 
 #[derive(Error, Debug)]
 pub enum IpcError {
@@ -82,6 +83,12 @@ pub fn send_ipc_request(request: &IpcRequest, timeout: Duration) -> Result<IpcRe
         let mut resp_len_buf = [0u8; 4];
         pipe.read_exact(&mut resp_len_buf)?;
         let resp_len = u32::from_le_bytes(resp_len_buf) as usize;
+        if resp_len == 0 || resp_len > MAX_IPC_MESSAGE_LEN {
+            return Err(IpcError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC response length out of bounds",
+            )));
+        }
 
         let mut resp_bytes = vec![0u8; resp_len];
         pipe.read_exact(&mut resp_bytes)?;
@@ -193,6 +200,36 @@ impl IpcServer {
     }
 
     #[cfg(windows)]
+    fn read_exact_pipe(h_pipe: windows::Win32::Foundation::HANDLE, mut buf: &mut [u8]) -> bool {
+        use windows::Win32::Storage::FileSystem::ReadFile;
+
+        while !buf.is_empty() {
+            let mut bytes_read = 0u32;
+            let ok = unsafe { ReadFile(h_pipe, Some(buf), Some(&mut bytes_read), None) };
+            if ok.is_err() || bytes_read == 0 {
+                return false;
+            }
+            buf = &mut buf[bytes_read as usize..];
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn write_all_pipe(h_pipe: windows::Win32::Foundation::HANDLE, mut buf: &[u8]) -> bool {
+        use windows::Win32::Storage::FileSystem::WriteFile;
+
+        while !buf.is_empty() {
+            let mut bytes_written = 0u32;
+            let ok = unsafe { WriteFile(h_pipe, Some(buf), Some(&mut bytes_written), None) };
+            if ok.is_err() || bytes_written == 0 {
+                return false;
+            }
+            buf = &buf[bytes_written as usize..];
+        }
+        true
+    }
+
+    #[cfg(windows)]
     fn handle_client<F>(
         h_pipe: windows::Win32::Foundation::HANDLE,
         provider: &Arc<F>,
@@ -200,36 +237,20 @@ impl IpcServer {
     ) where
         F: Fn() -> (bool, Option<f64>, bool, bool),
     {
-        use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-
         // Read 4-byte length prefix
         let mut len_buf = [0u8; 4];
-        let mut bytes_read = 0u32;
-        let ok = unsafe {
-            ReadFile(
-                h_pipe,
-                Some(&mut len_buf),
-                Some(&mut bytes_read),
-                None,
-            )
-        };
-
-        if ok.is_err() || bytes_read < 4 {
+        if !Self::read_exact_pipe(h_pipe, &mut len_buf) {
             return;
         }
 
         let req_len = u32::from_le_bytes(len_buf) as usize;
-        let mut req_buf = vec![0u8; req_len];
-        let ok = unsafe {
-            ReadFile(
-                h_pipe,
-                Some(&mut req_buf),
-                Some(&mut bytes_read),
-                None,
-            )
-        };
+        if req_len == 0 || req_len > MAX_IPC_MESSAGE_LEN {
+            error!("Rejected IPC request with out-of-bounds length: {}", req_len);
+            return;
+        }
 
-        if ok.is_err() || (bytes_read as usize) < req_len {
+        let mut req_buf = vec![0u8; req_len];
+        if !Self::read_exact_pipe(h_pipe, &mut req_buf) {
             return;
         }
 
@@ -270,25 +291,33 @@ impl IpcServer {
 
         if let Ok(resp_bytes) = serde_json::to_vec(&response) {
             let resp_len = (resp_bytes.len() as u32).to_le_bytes();
-            let mut bytes_written = 0u32;
-            unsafe {
-                let _ = WriteFile(
-                    h_pipe,
-                    Some(&resp_len),
-                    Some(&mut bytes_written),
-                    None,
-                );
-                let _ = WriteFile(
-                    h_pipe,
-                    Some(&resp_bytes),
-                    Some(&mut bytes_written),
-                    None,
-                );
-            }
+            let _ = Self::write_all_pipe(h_pipe, &resp_len);
+            let _ = Self::write_all_pipe(h_pipe, &resp_bytes);
         }
     }
 
     pub fn stop(&self) {
         self.is_running.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ipc_request_response_serialization_within_limits() {
+        let req = IpcRequest::RequestUnlock { nonce: 0x1234_5678_9ABC_DEF0 };
+        let req_bytes = serde_json::to_vec(&req).expect("serialize request");
+        assert!(req_bytes.len() <= MAX_IPC_MESSAGE_LEN);
+
+        let resp = IpcResponse::WatchState {
+            is_ready: true,
+            smoothed_rssi: Some(-55.5),
+            is_on_wrist: true,
+            is_locked: false,
+        };
+        let resp_bytes = serde_json::to_vec(&resp).expect("serialize response");
+        assert!(resp_bytes.len() <= MAX_IPC_MESSAGE_LEN);
     }
 }
