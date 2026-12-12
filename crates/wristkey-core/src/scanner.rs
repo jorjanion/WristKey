@@ -1,6 +1,6 @@
-use crate::continuity::{AppleContinuityFrame, APPLE_COMPANY_ID};
+use crate::continuity::{AppleContinuityFrame, APPLE_COMPANY_ID, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO};
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use log::{error, info, trace};
+use log::{debug, error, info};
 use std::time::Instant;
 use thiserror::Error;
 
@@ -21,10 +21,24 @@ pub struct BleAdvertisementEvent {
     pub mac: u64,
     /// Received Signal Strength Indicator in dBm.
     pub rssi: i16,
+    /// Advertised BLE local name if present.
+    pub local_name: Option<String>,
     /// Parsed Apple Continuity data if present (Company ID 0x004C).
     pub apple_frame: Option<AppleContinuityFrame>,
     /// Instant when the packet was captured.
     pub timestamp: Instant,
+}
+
+fn section_priority(frame: &AppleContinuityFrame) -> u8 {
+    if frame.is_confirmed_apple_watch() && frame.is_on_wrist_and_unlocked {
+        4
+    } else if frame.is_confirmed_apple_watch() {
+        3
+    } else if frame.message_type == TYPE_NEARBY_INFO || frame.message_type == TYPE_MAGIC_SWITCH {
+        2
+    } else {
+        1
+    }
 }
 
 /// Background BLE Scanner using Windows WinRT APIs.
@@ -83,9 +97,16 @@ impl BleScanner {
                             let mac = args.BluetoothAddress().unwrap_or(0);
                             let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
 
+                            let mut local_name: Option<String> = None;
                             let mut apple_frame: Option<AppleContinuityFrame> = None;
 
                             if let Ok(ad) = args.Advertisement() {
+                                if let Ok(name) = ad.LocalName() {
+                                    let s = name.to_string();
+                                    if !s.is_empty() {
+                                        local_name = Some(s);
+                                    }
+                                }
                                 if let Ok(sections) = ad.ManufacturerData() {
                                     let count = sections.Size().unwrap_or(0);
                                     for i in 0..count {
@@ -100,23 +121,24 @@ impl BleScanner {
                                                                 as usize;
                                                             let mut raw = vec![0u8; len];
                                                             if reader.ReadBytes(&mut raw).is_ok() {
-                                                                trace!(
-                                                                    "Apple payload from {:012X} (len {}): {:02X?}",
-                                                                    mac,
-                                                                    len,
-                                                                    raw
-                                                                );
                                                                 if let Some(parsed) =
                                                                     AppleContinuityFrame::parse(&raw)
                                                                 {
-                                                                    let replace = match &apple_frame {
-                                                                        None => true,
-                                                                        Some(current) => {
-                                                                            !current.is_confirmed_apple_watch()
-                                                                                && (parsed.is_confirmed_apple_watch()
-                                                                                    || parsed.is_apple_watch())
-                                                                        }
-                                                                    };
+                                                                    debug!(
+                                                                        "Apple BLE {:012X} [RSSI: {}] type=0x{:02X} action={:?} dev_class={:?} raw={:02X?}",
+                                                                        mac,
+                                                                        rssi,
+                                                                        parsed.message_type,
+                                                                        parsed.action_code,
+                                                                        parsed.device_class,
+                                                                        raw
+                                                                    );
+                                                                    let replace = apple_frame
+                                                                        .as_ref()
+                                                                        .map_or(true, |current| {
+                                                                            section_priority(&parsed)
+                                                                                > section_priority(current)
+                                                                        });
                                                                     if replace {
                                                                         apple_frame = Some(parsed);
                                                                     }
@@ -134,6 +156,7 @@ impl BleScanner {
                             let event = BleAdvertisementEvent {
                                 mac,
                                 rssi,
+                                local_name,
                                 apple_frame,
                                 timestamp: Instant::now(),
                             };
