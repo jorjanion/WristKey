@@ -44,11 +44,22 @@ pub struct AppleContinuityFrame {
     pub wifi_on: bool,
     pub is_primary_icloud: bool,
     pub airdrop_enabled: bool,
+    pub device_class: Option<u8>,
     pub auth_tag: Option<Vec<u8>>,
     pub raw_payload: Vec<u8>,
 }
 
 impl AppleContinuityFrame {
+    fn frame_priority(&self) -> u8 {
+        if self.is_confirmed_apple_watch() {
+            3
+        } else if self.message_type == TYPE_NEARBY_INFO || self.message_type == TYPE_MAGIC_SWITCH {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Attempts to parse an Apple Continuity advertisement payload from raw manufacturer data.
     ///
     /// Accepts either the full manufacturer data slice (including 0x4C, 0x00 header) or
@@ -65,8 +76,8 @@ impl AppleContinuityFrame {
         }
 
         // Iterate through all TLV elements in the payload.
-        // If multiple TLVs are present, prioritize Nearby Info (0x10) or Magic Switch (0x0B)
-        // because those contain the Apple Watch wrist detection & auto-unlock state.
+        // If multiple TLVs are present, prioritize confirmed Apple Watch frames,
+        // Nearby Info (0x10), or Magic Switch (0x0B).
         let mut best_frame: Option<Self> = None;
         let mut offset = 0;
 
@@ -80,7 +91,13 @@ impl AppleContinuityFrame {
                 // If standard TLV length exceeds remaining slice, parse remaining as single payload
                 let sub = &payload[val_start..];
                 if let Some(f) = Self::parse_tlv_payload(msg_type, sub, payload) {
-                    if best_frame.is_none() || f.is_on_wrist_and_unlocked {
+                    if f.is_on_wrist_and_unlocked && f.is_confirmed_apple_watch() {
+                        return Some(f);
+                    }
+                    let replace = best_frame
+                        .as_ref()
+                        .map_or(true, |b| f.frame_priority() > b.frame_priority());
+                    if replace {
                         best_frame = Some(f);
                     }
                 }
@@ -90,10 +107,13 @@ impl AppleContinuityFrame {
             let tlv_slice = &payload[val_start..val_end];
             if let Some(f) = Self::parse_tlv_payload(msg_type, tlv_slice, payload) {
                 // Prioritize frames that confirm an on-wrist unlocked Apple Watch
-                if f.is_on_wrist_and_unlocked && f.is_apple_watch() {
+                if f.is_on_wrist_and_unlocked && f.is_confirmed_apple_watch() {
                     return Some(f);
                 }
-                if best_frame.is_none() || (f.message_type == TYPE_NEARBY_INFO && best_frame.as_ref().map_or(true, |b| b.message_type != TYPE_NEARBY_INFO)) {
+                let replace = best_frame
+                    .as_ref()
+                    .map_or(true, |b| f.frame_priority() > b.frame_priority());
+                if replace {
                     best_frame = Some(f);
                 }
             }
@@ -180,14 +200,20 @@ impl AppleContinuityFrame {
 
             // Apple Watch Hardware Device Identification:
             // 1. Action Code 0x0A (ACTION_WATCH_ON_WRIST_UNLOCKED)
-            // 2. Action Code 0x0B (ACTION_RECENT_INTERACTION - user touched screen, raised wrist, or interacted)
-            // 3. Auto-Unlock capability bit in status flags (0xC0)
-            // 4. Apple Hardware Device Class: When Nearby Info has length >= 7, payload[6] is (device_class << 3).
-            //    Device Class 5 = Apple Watch (0x28)!
+            // 2. Auto-Unlock capability bit in status flags (0xC0)
+            // 3. Apple Hardware Device Class: When Nearby Info has length >= 7, payload[payload.len() - 1] is (device_class << 3).
+            //    Device Class 5 = Apple Watch (0x28).
+            // Note: Action Code 0x0B (ACTION_RECENT_INTERACTION) alone is also emitted by iPhones/iPads,
+            // so it does NOT confirm an Apple Watch without auto_unlock or device_class == 5.
+            let device_class = if payload.len() >= 7 {
+                Some(payload[payload.len() - 1] >> 3)
+            } else {
+                None
+            };
+
             let is_watch = action_code == ACTION_WATCH_ON_WRIST_UNLOCKED
-                || action_code == ACTION_RECENT_INTERACTION
                 || auto_unlock
-                || (payload.len() >= 7 && (payload[payload.len() - 1] >> 3) == 5);
+                || device_class == Some(5);
 
             // An Apple Watch is ONLY on wrist and unlocked if:
             // 1. Action Code is 0x0A (ACTION_WATCH_ON_WRIST_UNLOCKED), OR
@@ -195,8 +221,9 @@ impl AppleContinuityFrame {
             // Under NO circumstances does the static auto_unlock capability flag (0xC0) imply on-wrist!
             // When resting on the charging dock or on a table (Action 0x05, 0x03, 0x07, 0x00), it is NOT on wrist!
             let is_on_wrist = is_watch
-                && (action_code == ACTION_WATCH_ON_WRIST_UNLOCKED || (action_code == ACTION_RECENT_INTERACTION && !is_locked))
-                && !is_locked;
+                && !is_locked
+                && (action_code == ACTION_WATCH_ON_WRIST_UNLOCKED
+                    || action_code == ACTION_RECENT_INTERACTION);
             let is_on_wrist_and_unlocked = is_on_wrist;
 
             Some(Self {
@@ -211,6 +238,7 @@ impl AppleContinuityFrame {
                 wifi_on,
                 is_primary_icloud,
                 airdrop_enabled,
+                device_class,
                 auth_tag,
                 raw_payload: raw.to_vec(),
             })
@@ -239,6 +267,7 @@ impl AppleContinuityFrame {
                 wifi_on: false,
                 is_primary_icloud: false,
                 airdrop_enabled: false,
+                device_class: None,
                 auth_tag: None,
                 raw_payload: raw.to_vec(),
             })
@@ -255,6 +284,7 @@ impl AppleContinuityFrame {
                 wifi_on: false,
                 is_primary_icloud: false,
                 airdrop_enabled: false,
+                device_class: None,
                 auth_tag: None,
                 raw_payload: raw.to_vec(),
             })
@@ -263,37 +293,29 @@ impl AppleContinuityFrame {
 
     /// Returns true if this frame is confirmed to originate from an Apple Watch:
     /// - Magic Switch frame (0x0B) - Apple Watch wrist beacon
-    /// - Action Code 0x0A (Watch on wrist & unlocked)
-    /// - Action Code 0x0B (Recent user interaction / screen touch)
-    /// - Auto Unlock capability flags enabled (Bit 6 or 7 of status byte)
-    /// - Hardware Device Class 5 == Apple Watch (0x28 byte in Nearby Info payload >= 7 bytes)
+    /// - Nearby Info (0x10) with Action Code 0x0A (Watch on wrist & unlocked)
+    /// - Nearby Info (0x10) with Auto Unlock capability flags enabled (Bit 6 or 7 of status byte)
+    /// - Nearby Info (0x10) with Hardware Device Class 5 == Apple Watch
     pub fn is_confirmed_apple_watch(&self) -> bool {
         match self.message_type {
             TYPE_MAGIC_SWITCH => true,
             TYPE_NEARBY_INFO => {
-                if self.action_code == Some(ACTION_WATCH_ON_WRIST_UNLOCKED)
-                    || self.action_code == Some(ACTION_RECENT_INTERACTION)
+                self.action_code == Some(ACTION_WATCH_ON_WRIST_UNLOCKED)
                     || self.auto_unlock_capable
-                {
-                    return true;
-                }
-                // Hardware Device Class 5 == Apple Watch:
-                // In Apple Continuity Nearby Info (0x10), when payload length is >= 7 bytes,
-                // the device class byte is payload[payload.len() - 1].
-                // (device_class_byte >> 3) == 5 represents an Apple Watch (e.g. 0x28, 0x29).
-                if self.raw_payload.len() >= 9 && self.raw_payload[0] == TYPE_NEARBY_INFO {
-                    let len = self.raw_payload[1] as usize;
-                    if len >= 7 && self.raw_payload.len() >= 2 + len {
-                        let dev_class_byte = self.raw_payload[2 + len - 1];
-                        if (dev_class_byte >> 3) == 5 {
-                            return true;
-                        }
-                    }
-                }
-                false
+                    || self.device_class == Some(5)
             }
             _ => false,
         }
+    }
+
+    /// Returns true if this is a Nearby Info frame that could plausibly be an Apple Watch
+    /// (excludes phone-specific actions like active calls, driving, or video playback).
+    pub fn is_nearby_info_candidate(&self) -> bool {
+        self.message_type == TYPE_NEARBY_INFO
+            && !matches!(
+                self.action_code,
+                Some(ACTION_CALL_ACTIVE) | Some(ACTION_DRIVING) | Some(ACTION_SCREEN_ON_VIDEO)
+            )
     }
 
     /// Returns true if this frame is confirmed to originate from an Apple Watch:
@@ -367,14 +389,15 @@ mod tests {
 
     #[test]
     fn test_parse_nearby_info_interaction_without_autounlock_flag() {
-        // Recent interaction (action 0x0B) with status 0x04 (Wi-Fi on, no auto-unlock flag)
+        // Recent interaction (action 0x0B) with status 0x04 (Wi-Fi on, no auto-unlock flag, no device_class)
+        // iPhones/iPads also emit 0x0B, so without auto_unlock or device_class == 5 it is a candidate, not confirmed watch.
         let raw = vec![0x10, 0x05, 0x1B, 0x04, 0x11, 0x22, 0x33];
         let frame = AppleContinuityFrame::parse(&raw).expect("Must parse");
         assert_eq!(frame.action_code, Some(ACTION_RECENT_INTERACTION));
         assert!(!frame.is_locked);
-        assert!(frame.is_on_wrist);
-        assert!(frame.is_on_wrist_and_unlocked);
-        assert!(frame.is_apple_watch());
+        assert!(!frame.is_confirmed_apple_watch());
+        assert!(!frame.is_apple_watch());
+        assert!(frame.is_nearby_info_candidate());
     }
 
     #[test]
@@ -483,5 +506,31 @@ mod tests {
         // Must NOT be considered on-wrist while on the charger!
         assert!(!frame.is_on_wrist);
         assert!(!frame.is_on_wrist_and_unlocked);
+    }
+
+    #[test]
+    fn test_parse_multi_tlv_with_watch_device_class() {
+        let raw = vec![
+            0x07, 0x02, 0xAA, 0xBB,
+            0x10, 0x07, 0x3B, 0x1F, 0x2E, 0xD6, 0xDB, 0x68, 0x28,
+        ];
+        let frame = AppleContinuityFrame::parse(&raw).expect("Must parse multi-TLV watch frame");
+
+        assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
+        assert_eq!(frame.device_class, Some(5));
+        assert!(frame.is_confirmed_apple_watch());
+        assert!(frame.is_on_wrist);
+    }
+
+    #[test]
+    fn test_parse_series9_short_nearby_info_candidate() {
+        // Idle (0x03), 5 bytes, no auto_unlock flag
+        let raw = vec![0x10, 0x05, 0x13, 0x04, 0xAA, 0xBB, 0xCC];
+        let frame = AppleContinuityFrame::parse(&raw).expect("Must parse short Nearby Info");
+
+        assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
+        assert_eq!(frame.action_code, Some(ACTION_IDLE));
+        assert!(!frame.is_confirmed_apple_watch());
+        assert!(frame.is_nearby_info_candidate());
     }
 }
