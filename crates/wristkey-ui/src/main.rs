@@ -592,12 +592,36 @@ fn smooth_rssi(prev: Option<f32>, raw: i16) -> f32 {
     (prev * (1.0 - alpha)) + (clamped_raw * alpha)
 }
 
+fn log_skipped_apple_packet(
+    logged_skipped: &mut std::collections::HashSet<(u64, u8)>,
+    mac: u64,
+    mac_str: &str,
+    rssi: i16,
+    frame: &wristkey_core::continuity::AppleContinuityFrame,
+) {
+    if rssi >= -80 && logged_skipped.len() < 256 && logged_skipped.insert((mac, frame.message_type))
+    {
+        log::info!(
+            "BLE Apple skipped [{}]: rssi={} dBm, type=0x{:02X} ({}), action={:?}, dev_class={:?}, raw={}",
+            mac_str,
+            rssi,
+            frame.message_type,
+            frame.message_type_name,
+            frame.action_code,
+            frame.device_class,
+            hex_encode(&frame.raw_payload)
+        );
+    }
+}
+
 fn start_background_scanner() {
     std::thread::spawn(|| {
         let mut scanner = BleScanner::new();
         match scanner.start() {
             Ok(rx) => {
                 log::info!("Live WinRT BLE scanner started for UI");
+                let mut logged_skipped: std::collections::HashSet<(u64, u8)> =
+                    std::collections::HashSet::new();
                 while let Ok(event) = rx.recv() {
                     let irk_matched = IRK_RESOLVER
                         .lock()
@@ -616,6 +640,13 @@ fn start_background_scanner() {
                         if frame.message_type == TYPE_FIND_MY
                             || frame.message_type == TYPE_PROXIMITY_PAIRING
                         {
+                            log_skipped_apple_packet(
+                                &mut logged_skipped,
+                                event.mac,
+                                &mac_str,
+                                event.rssi,
+                                frame,
+                            );
                             continue;
                         }
 
@@ -629,6 +660,13 @@ fn start_background_scanner() {
                             && !frame.is_nearby_info_candidate()
                             && !was_already_watch
                         {
+                            log_skipped_apple_packet(
+                                &mut logged_skipped,
+                                event.mac,
+                                &mac_str,
+                                event.rssi,
+                                frame,
+                            );
                             continue;
                         }
                     }
