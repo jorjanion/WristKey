@@ -120,7 +120,7 @@ async function checkForUpdates() {
         });
         if (response.ok) {
             const release = await response.json();
-            const currentVersion = "0.5.1";
+            const currentVersion = "0.5.2";
             const tag = release.tag_name || "";
             const latestClean = tag.replace(/^v/, "");
 
