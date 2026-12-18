@@ -897,10 +897,14 @@ function startLiveUpdates() {
                         dashWrist.textContent = t("dash.val_wrist_unlocked");
                         dashWrist.className = "dash-val green";
                         dashWrist.style.color = "";
-                    } else if (reading.is_confirmed_watch && (!reading.on_wrist || !reading.is_unlocked)) {
+                    } else if (reading.is_confirmed_watch && reading.explicitly_off_wrist) {
                         dashWrist.textContent = t("dash.val_wrist_off");
                         dashWrist.className = "dash-val";
                         dashWrist.style.color = "var(--danger)";
+                    } else if (reading.is_confirmed_watch && !reading.is_lost) {
+                        dashWrist.textContent = t("dash.val_wrist_idle");
+                        dashWrist.className = "dash-val";
+                        dashWrist.style.color = "var(--warning)";
                     } else {
                         dashWrist.textContent = t("dash.searching_watch");
                         dashWrist.className = "dash-val";

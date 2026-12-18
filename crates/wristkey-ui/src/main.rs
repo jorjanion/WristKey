@@ -294,7 +294,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
                 is_confirmed_watch: entry.device.is_confirmed_watch,
                 on_wrist: display_on_wrist,
                 is_unlocked: display_unlocked,
-                explicitly_off_wrist: entry.device.explicitly_off_wrist || !is_active_unlocked,
+                explicitly_off_wrist: entry.device.explicitly_off_wrist,
                 rssi: effective_rssi,
                 smoothed_rssi: effective_rssi,
                 distance_meters,
@@ -572,6 +572,39 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_watch_wrist_state(
+    frame: &wristkey_core::continuity::AppleContinuityFrame,
+    irk_matched: bool,
+    prev_on_wrist: Option<bool>,
+    prev_unlocked: Option<bool>,
+    prev_explicitly_off_wrist: bool,
+) -> (bool, bool, bool) {
+    let is_state_frame =
+        frame.message_type == TYPE_NEARBY_INFO || frame.message_type == TYPE_MAGIC_SWITCH;
+    if !is_state_frame {
+        let default_state = irk_matched;
+        return (
+            prev_on_wrist.unwrap_or(default_state),
+            prev_unlocked.unwrap_or(true),
+            prev_explicitly_off_wrist,
+        );
+    }
+
+    if frame.is_on_wrist_and_unlocked {
+        return (true, true, false);
+    }
+
+    if frame.is_explicitly_off_wrist() {
+        return (false, false, true);
+    }
+
+    if prev_on_wrist == Some(true) && !frame.is_locked {
+        return (true, true, false);
+    }
+
+    (false, !frame.is_locked, false)
+}
+
 fn smooth_rssi(prev: Option<f32>, raw: i16) -> f32 {
     let raw_f = raw as f32;
     let Some(prev) = prev else {
@@ -672,36 +705,31 @@ fn start_background_scanner() {
                     }
 
                     if let Ok(mut lock) = DEVICES.lock() {
-                        let (is_new, prev_on_wrist, prev_unlocked, was_confirmed, prev_rssi) =
+                        let (is_new, prev_on_wrist, prev_unlocked, prev_explicitly_off_wrist, was_confirmed, prev_rssi) =
                             if let Some(existing) = lock.get(&mac_str) {
                                 (
                                     false,
                                     Some(existing.device.on_wrist),
                                     Some(existing.device.is_unlocked),
+                                    existing.device.explicitly_off_wrist,
                                     existing.device.is_confirmed_watch,
                                     Some(existing.smoothed_rssi_f32),
                                 )
                             } else {
-                                (true, None, None, false, None)
+                                (true, None, None, false, false, None)
                             };
 
                         let smoothed_rssi_f32 = smooth_rssi(prev_rssi, event.rssi);
 
                         let (on_wrist, is_unlocked, explicitly_off_wrist, is_confirmed_watch, frame_desc, action_label, raw_hex, device_class) =
                             if let Some(ref frame) = event.apple_frame {
-                                let is_state_frame = frame.message_type == TYPE_NEARBY_INFO
-                                    || frame.message_type == TYPE_MAGIC_SWITCH;
-                                let on_wrist = if irk_matched && !is_state_frame {
-                                    prev_on_wrist.unwrap_or(true)
-                                } else {
-                                    frame.is_on_wrist_and_unlocked
-                                };
-                                let is_unlocked = if irk_matched && !is_state_frame {
-                                    prev_unlocked.unwrap_or(true)
-                                } else {
-                                    !frame.is_locked
-                                };
-                                let explicitly_off_wrist = frame.is_explicitly_off_wrist();
+                                let (on_wrist, is_unlocked, explicitly_off_wrist) = resolve_watch_wrist_state(
+                                    frame,
+                                    irk_matched,
+                                    prev_on_wrist,
+                                    prev_unlocked,
+                                    prev_explicitly_off_wrist,
+                                );
                                 let confirmed =
                                     irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
                                 let frame_desc = format!(
@@ -1590,6 +1618,43 @@ mod tests {
         ENGINE_SETTINGS.lock().unwrap().unlock_threshold_dbm = prev_thresh;
 
         assert!(reading.is_near);
+    }
+
+    #[test]
+    fn test_resolve_watch_wrist_state_preserves_state_on_handoff_and_idle() {
+        use wristkey_core::continuity::AppleContinuityFrame;
+
+        // Handoff (0x0C) frame must preserve prior on-wrist state even without IRK
+        let handoff = AppleContinuityFrame::parse(&[0x0C, 0x04, 0x01, 0x02, 0x03, 0x04]).unwrap();
+        let (on_wrist, unlocked, explicit_off) =
+            resolve_watch_wrist_state(&handoff, false, Some(true), Some(true), false);
+        assert!(on_wrist);
+        assert!(unlocked);
+        assert!(!explicit_off);
+
+        // Unlocked Nearby Info Idle (action 0x03, locked=0) must not flicker off-wrist
+        let idle = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x44, 0x11, 0x22, 0x33]).unwrap();
+        let (on_wrist_idle, unlocked_idle, explicit_off_idle) =
+            resolve_watch_wrist_state(&idle, false, Some(true), Some(true), false);
+        assert!(on_wrist_idle);
+        assert!(unlocked_idle);
+        assert!(!explicit_off_idle);
+
+        // Locked Nearby Info (status bit 0x20 set) must immediately mark explicitly off-wrist
+        let locked = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x64, 0x11, 0x22, 0x33]).unwrap();
+        let (on_wrist_locked, unlocked_locked, explicit_off_locked) =
+            resolve_watch_wrist_state(&locked, false, Some(true), Some(true), false);
+        assert!(!on_wrist_locked);
+        assert!(!unlocked_locked);
+        assert!(explicit_off_locked);
+
+        // Magic Switch off-wrist (0x03) must immediately mark explicitly off-wrist
+        let magic_off = AppleContinuityFrame::parse(&[0x0B, 0x03, 0x01, 0x02, 0x03]).unwrap();
+        let (on_wrist_ms, unlocked_ms, explicit_off_ms) =
+            resolve_watch_wrist_state(&magic_off, false, Some(true), Some(true), false);
+        assert!(!on_wrist_ms);
+        assert!(!unlocked_ms);
+        assert!(explicit_off_ms);
     }
 }
 
