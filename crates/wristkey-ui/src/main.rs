@@ -438,8 +438,14 @@ async fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
 }
 
 #[tauri::command]
-fn download_and_install_update(download_url: String) -> Result<(), String> {
-    std::thread::spawn(move || {
+async fn download_and_install_update(download_url: String) -> Result<(), String> {
+    if !download_url.starts_with("https://github.com/jorjanion/WristKey/releases/download/")
+        || !download_url.ends_with(".exe")
+    {
+        return Err("Invalid update installer URL".to_string());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
         let temp_dir = std::env::temp_dir();
         let target_exe = temp_dir.join("WristKey-Update.exe");
         let target_path = target_exe.to_string_lossy().to_string();
@@ -449,21 +455,45 @@ fn download_and_install_update(download_url: String) -> Result<(), String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
 
         let status = cmd
-            .args(&["-L", "-s", "-o", &target_path, &download_url])
-            .status();
+            .args(&["-f", "-L", "-s", "-o", &target_path, &download_url])
+            .status()
+            .map_err(|e| format!("Failed to start update download: {}", e))?;
 
-        if let Ok(s) = status {
-            if s.success() {
-                let mut run_cmd = std::process::Command::new(&target_exe);
-                #[cfg(windows)]
-                run_cmd.creation_flags(CREATE_NO_WINDOW);
-                let _ = run_cmd.spawn();
-                std::process::exit(0);
-            }
+        if !status.success() {
+            return Err("Failed to download update installer".to_string());
         }
-    });
 
-    Ok(())
+        let meta = std::fs::metadata(&target_exe)
+            .map_err(|e| format!("Downloaded installer missing: {}", e))?;
+        if meta.len() < 100_000 {
+            let _ = std::fs::remove_file(&target_exe);
+            return Err("Downloaded installer is unexpectedly small".to_string());
+        }
+
+        let mut header = [0u8; 2];
+        {
+            use std::io::Read;
+            let mut file = std::fs::File::open(&target_exe)
+                .map_err(|e| format!("Failed to inspect downloaded installer: {}", e))?;
+            file.read_exact(&mut header)
+                .map_err(|e| format!("Failed to read installer header: {}", e))?;
+        }
+        if &header != b"MZ" {
+            let _ = std::fs::remove_file(&target_exe);
+            return Err("Downloaded file is not a valid Windows executable".to_string());
+        }
+
+        let mut run_cmd = std::process::Command::new(&target_exe);
+        #[cfg(windows)]
+        run_cmd.creation_flags(CREATE_NO_WINDOW);
+        run_cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch update installer: {}", e))?;
+
+        std::process::exit(0);
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -570,6 +600,12 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     Ok(())
+}
+
+fn sync_autostart_path_if_enabled() {
+    if get_autostart_enabled() {
+        let _ = set_autostart_enabled(true);
+    }
 }
 
 fn resolve_watch_wrist_state(
@@ -1087,6 +1123,7 @@ fn init_file_logging() {
 
 fn main() {
     init_file_logging();
+    sync_autostart_path_if_enabled();
     start_background_scanner();
     start_native_proximity_engine();
     start_ipc_server();

@@ -125,7 +125,7 @@ async function checkForUpdates() {
             const latestClean = tag.replace(/^v/, "");
 
             if (latestClean && latestClean !== currentVersion) {
-                let downloadUrl = release.html_url || "";
+                let downloadUrl = "";
                 if (Array.isArray(release.assets)) {
                     for (const asset of release.assets) {
                         if (asset.name && asset.name.endsWith(".exe")) {
@@ -135,12 +135,14 @@ async function checkForUpdates() {
                     }
                 }
 
-                showUpdateBanner({
-                    current_version: currentVersion,
-                    latest_version: tag,
-                    download_url: downloadUrl,
-                    release_notes: release.body || ""
-                });
+                if (downloadUrl) {
+                    showUpdateBanner({
+                        current_version: currentVersion,
+                        latest_version: tag,
+                        download_url: downloadUrl,
+                        release_notes: release.body || ""
+                    });
+                }
                 return;
             }
         }
