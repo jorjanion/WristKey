@@ -185,3 +185,42 @@ impl WristKeyEngine {
         }
     }
 }
+
+/// Formats the current local system time as `YYYY-MM-DD HH:MM:SS` for log output.
+pub fn format_local_timestamp() -> String {
+    #[cfg(windows)]
+    {
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("{}", secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_local_timestamp_shape() {
+        let ts = format_local_timestamp();
+        #[cfg(windows)]
+        {
+            assert_eq!(ts.len(), 19, "unexpected timestamp: {}", ts);
+            assert_eq!(&ts[4..5], "-");
+            assert_eq!(&ts[7..8], "-");
+            assert_eq!(&ts[10..11], " ");
+            assert_eq!(&ts[13..14], ":");
+            assert_eq!(&ts[16..17], ":");
+        }
+    }
+}

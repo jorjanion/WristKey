@@ -1066,6 +1066,17 @@ fn init_file_logging() {
             let _ = env_logger::Builder::from_default_env()
                 .target(env_logger::Target::Pipe(target))
                 .filter_level(log::LevelFilter::Info)
+                .format(|buf, record| {
+                    use std::io::Write;
+                    writeln!(
+                        buf,
+                        "[{} {:<5} {}] {}",
+                        wristkey_core::format_local_timestamp(),
+                        record.level(),
+                        record.target(),
+                        record.args()
+                    )
+                })
                 .try_init();
             log::info!("=== WristKey Logging Online ===");
             return;
