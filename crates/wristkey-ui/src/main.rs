@@ -850,7 +850,12 @@ fn get_engine_settings() -> EngineSettings {
 }
 
 #[tauri::command]
-fn update_engine_settings(new_settings: EngineSettings) -> Result<(), String> {
+fn update_engine_settings(mut new_settings: EngineSettings) -> Result<(), String> {
+    new_settings.lock_threshold_dbm = new_settings.lock_threshold_dbm.clamp(-88, -50);
+    new_settings.unlock_threshold_dbm = new_settings.unlock_threshold_dbm.clamp(-75, -45);
+    if new_settings.lock_threshold_dbm >= new_settings.unlock_threshold_dbm - 2 {
+        new_settings.lock_threshold_dbm = (new_settings.unlock_threshold_dbm - 3).max(-88);
+    }
     let old_irk = ENGINE_SETTINGS
         .lock()
         .ok()

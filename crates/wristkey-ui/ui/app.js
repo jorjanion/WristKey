@@ -534,6 +534,14 @@ function initCalibrationSliders() {
         if (valUnlock) valUnlock.textContent = `${unlockThreshold} dBm`;
         sliderUnlock.addEventListener("input", (e) => {
             unlockThreshold = parseInt(e.target.value);
+            if (unlockThreshold < lockThreshold + 3) {
+                lockThreshold = Math.max(-88, unlockThreshold - 3);
+                unlockThreshold = Math.max(unlockThreshold, lockThreshold + 3);
+                e.target.value = unlockThreshold;
+                if (sliderLock) sliderLock.value = lockThreshold;
+                if (valLock) valLock.textContent = `${lockThreshold} dBm`;
+                localStorage.setItem("wristkey_lock_thresh", lockThreshold);
+            }
             localStorage.setItem("wristkey_unlock_thresh", unlockThreshold);
             if (valUnlock) valUnlock.textContent = `${unlockThreshold} dBm`;
             updateThresholdMarkers();
@@ -548,6 +556,14 @@ function initCalibrationSliders() {
         if (valLock) valLock.textContent = `${lockThreshold} dBm`;
         sliderLock.addEventListener("input", (e) => {
             lockThreshold = parseInt(e.target.value);
+            if (lockThreshold > unlockThreshold - 3) {
+                unlockThreshold = Math.min(-45, lockThreshold + 3);
+                lockThreshold = Math.min(lockThreshold, unlockThreshold - 3);
+                e.target.value = lockThreshold;
+                if (sliderUnlock) sliderUnlock.value = unlockThreshold;
+                if (valUnlock) valUnlock.textContent = `${unlockThreshold} dBm`;
+                localStorage.setItem("wristkey_unlock_thresh", unlockThreshold);
+            }
             localStorage.setItem("wristkey_lock_thresh", lockThreshold);
             if (valLock) valLock.textContent = `${lockThreshold} dBm`;
             updateThresholdMarkers();
