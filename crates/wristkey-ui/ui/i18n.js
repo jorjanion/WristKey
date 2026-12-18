@@ -51,6 +51,15 @@ const TRANSLATIONS = {
         "step1.irk_none_found": "No paired BLE devices with an IRK were found in the Windows Registry.",
         "step1.irk_found_count": "Found {count} paired IRK(s). Click one to fill it in, then click Save IRK.",
 
+        // Device Labels
+        "dev.irk_on_wrist": "Apple Watch (IRK verified · On wrist)",
+        "dev.irk_idle": "Apple Watch (IRK verified · Idle / Locked)",
+        "dev.watch_on_wrist": "Apple Watch (On wrist & unlocked)",
+        "dev.watch_off_wrist": "Apple Watch (Locked / Off wrist / Charging)",
+        "dev.watch_idle": "Apple Watch (Idle / Screen off)",
+        "dev.watch_lost": "Apple Watch (No signal / Out of range)",
+        "dev.candidate": "Apple Device (Apple Watch candidate)",
+
         // Step 2: Calibrate
         "step2.header": "Live Proximity Calibration",
         "step2.subtitle": "Watch the ultra-accurate signal meter in real time. Adjust thresholds for sitting down and walking away from your PC.",
@@ -193,6 +202,15 @@ const TRANSLATIONS = {
         "step1.btn_relaunch_admin": "Reiniciar como Admin",
         "step1.irk_none_found": "No se encontraron dispositivos BLE emparejados con IRK en el Registro de Windows.",
         "step1.irk_found_count": "Se encontraron {count} IRK(s) emparejado(s). Pulsa uno para rellenarlo y luego pulsa Guardar IRK.",
+
+        // Device Labels
+        "dev.irk_on_wrist": "Apple Watch (IRK verificado · En muñeca)",
+        "dev.irk_idle": "Apple Watch (IRK verificado · En reposo / Bloqueado)",
+        "dev.watch_on_wrist": "Apple Watch (En tu muñeca y desbloqueado)",
+        "dev.watch_off_wrist": "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)",
+        "dev.watch_idle": "Apple Watch (En reposo / Pantalla apagada)",
+        "dev.watch_lost": "Apple Watch (Sin señal / Fuera de alcance)",
+        "dev.candidate": "Dispositivo Apple (Candidato Apple Watch)",
 
         "step2.header": "Calibración de Proximidad en Vivo",
         "step2.subtitle": "Observa el medidor de señal ultra-preciso en tiempo real. Ajusta los umbrales para sentarte y alejarte de tu PC.",

@@ -181,6 +181,34 @@ function showUpdateBanner(update) {
     };
 }
 
+function formatDeviceDisplayName(dev) {
+    if (dev.irk_matched) {
+        return dev.on_wrist ? t("dev.irk_on_wrist") : t("dev.irk_idle");
+    }
+    if (dev.is_confirmed_watch) {
+        if (dev.on_wrist) return t("dev.watch_on_wrist");
+        return dev.explicitly_off_wrist ? t("dev.watch_off_wrist") : t("dev.watch_idle");
+    }
+    if (dev.name && !dev.name.startsWith("Apple Device")) {
+        return dev.name;
+    }
+    return t("dev.candidate");
+}
+
+function formatLiveDeviceName(reading) {
+    if (!reading.current_mac) {
+        return t("dash.searching_watch");
+    }
+    if (reading.is_lost) {
+        return t("dev.watch_lost");
+    }
+    if (reading.is_confirmed_watch) {
+        if (reading.on_wrist) return t("dev.watch_on_wrist");
+        return reading.explicitly_off_wrist ? t("dev.watch_off_wrist") : t("dev.watch_idle");
+    }
+    return reading.device_name || t("dev.candidate");
+}
+
 // Convert raw dBm into everyday human-readable proximity using current language
 function getHumanSignal(rssi) {
     if (rssi >= -52) {
@@ -378,7 +406,7 @@ function renderDiscoveredDevices(devices) {
         item.innerHTML = `
             <div>
                 <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
-                    <span class="badge-watch">⌚ ${dev.name}</span>
+                    <span class="badge-watch">⌚ ${formatDeviceDisplayName(dev)}</span>
                     ${badgeHtml}
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-secondary); font-family: monospace;">${dev.mac} · ${statusDesc}</div>
@@ -831,7 +859,7 @@ function startLiveUpdates() {
                 // Update Tracked Device Header
                 const elTrackedName = document.getElementById("cal-tracked-name");
                 const elTrackedMac = document.getElementById("cal-tracked-mac");
-                if (elTrackedName && reading.device_name) elTrackedName.textContent = reading.device_name;
+                if (elTrackedName) elTrackedName.textContent = formatLiveDeviceName(reading);
                 if (elTrackedMac && reading.current_mac) elTrackedMac.textContent = reading.current_mac;
 
                 // Update Calibration Meter
@@ -877,7 +905,7 @@ function startLiveUpdates() {
                 const dashUnlockVal = document.getElementById("dash-unlock-val");
                 const dashWrist = document.getElementById("dash-wrist-status");
 
-                if (dashName && reading.device_name) dashName.textContent = reading.device_name;
+                if (dashName) dashName.textContent = formatLiveDeviceName(reading);
                 if (dashMac && reading.current_mac) dashMac.textContent = reading.current_mac;
                 if (dashRssiLive) dashRssiLive.textContent = reading.rssi.toFixed(1);
                 if (dashDistMeters) dashDistMeters.textContent = `~${reading.distance_meters.toFixed(1)} m`;

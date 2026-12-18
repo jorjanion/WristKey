@@ -267,25 +267,25 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
             let is_active_unlocked = entry.device.is_unlocked && elapsed_secs <= 20.0;
 
             let (display_name, display_on_wrist, display_unlocked) = if is_lost {
-                ("Apple Watch (Sin señal / Fuera de alcance)".to_string(), false, false)
+                ("Apple Watch (No signal / Out of range)".to_string(), false, false)
             } else if !entry.device.on_wrist {
-                ("Apple Watch (Bloqueado / Fuera de muñeca / En cargador)".to_string(), false, false)
+                ("Apple Watch (Locked / Off wrist / Charging)".to_string(), false, false)
             } else if elapsed_secs > 20.0 {
-                ("Apple Watch (Sin señal reciente / Fuera de muñeca)".to_string(), false, false)
+                ("Apple Watch (No recent signal / Off wrist)".to_string(), false, false)
             } else {
                 (entry.device.name.clone(), is_active_on_wrist, is_active_unlocked)
             };
 
             let status_text = if is_lost {
-                "LEJOS / SIN SEÑAL (Zona de bloqueo)".to_string()
+                "FAR / NO SIGNAL (Lock zone)".to_string()
             } else if !display_on_wrist {
-                "FUERA DE MUÑECA (Zona de bloqueo)".to_string()
+                "OFF WRIST (Lock zone)".to_string()
             } else if is_near {
-                "CERCA (En tu escritorio / Desbloqueado)".to_string()
+                "NEAR (At your desk / Unlocked)".to_string()
             } else if effective_rssi <= -76.0 {
-                "ALEJÁNDOTE (Próximo al bloqueo)".to_string()
+                "MOVING AWAY (Approaching lock)".to_string()
             } else {
-                "ZONA MEDIA (En la habitación)".to_string()
+                "MID RANGE (In room)".to_string()
             };
 
             return ProximityReadingDto {
@@ -308,7 +308,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
 
     ProximityReadingDto {
         current_mac: "".to_string(),
-        device_name: "Buscando tu Apple Watch...".to_string(),
+        device_name: "Searching for your Apple Watch...".to_string(),
         is_confirmed_watch: false,
         on_wrist: false,
         is_unlocked: false,
@@ -319,7 +319,7 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
         is_near: false,
         is_lost: true,
         seconds_since_last_packet: 12.0,
-        status_text: "SIN SEÑAL (Coloca tu reloj en la muñeca)".to_string(),
+        status_text: "NO SIGNAL (Put your watch on your wrist)".to_string(),
     }
 }
 
@@ -552,7 +552,7 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
                     }
                 }
             }
-            return Err("No se pudo registrar en el inicio de Windows".to_string());
+            return Err("Failed to register WristKey in Windows startup".to_string());
         } else {
             let mut cmd = Command::new("reg.exe");
             cmd.creation_flags(CREATE_NO_WINDOW);
@@ -770,20 +770,20 @@ fn start_background_scanner() {
 
                         let name = if irk_matched {
                             if on_wrist {
-                                "Apple Watch (IRK verificado · En muñeca)".to_string()
+                                "Apple Watch (IRK verified · On wrist)".to_string()
                             } else {
-                                "Apple Watch (IRK verificado · En reposo / Bloqueado)".to_string()
+                                "Apple Watch (IRK verified · Idle / Locked)".to_string()
                             }
                         } else if is_confirmed_watch {
                             if on_wrist {
-                                "Apple Watch (En tu muñeca y desbloqueado)".to_string()
+                                "Apple Watch (On wrist & unlocked)".to_string()
                             } else {
-                                "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)".to_string()
+                                "Apple Watch (Locked / Off wrist / Charging)".to_string()
                             }
                         } else if let Some(ref local_name) = event.local_name {
-                            format!("{} (Candidato Apple)", local_name)
+                            format!("{} (Apple candidate)", local_name)
                         } else {
-                            "Dispositivo Apple (Candidato Apple Watch)".to_string()
+                            "Apple Device (Apple Watch candidate)".to_string()
                         };
 
                         if is_new || prev_on_wrist != Some(on_wrist) {
@@ -1573,7 +1573,7 @@ mod tests {
         let reading = get_live_proximity(Some(charger_mac.clone()));
         assert!(!reading.on_wrist);
         assert!(!reading.is_unlocked);
-        assert!(reading.device_name.contains("cargador") || reading.device_name.contains("Cargador"));
+        assert!(reading.device_name.contains("Charging") || reading.device_name.contains("Off wrist"));
 
         // When a watch goes silent for > 20.0 seconds:
         if let Ok(mut lock) = DEVICES.lock() {
@@ -1586,7 +1586,7 @@ mod tests {
         let reading_silent = get_live_proximity(Some(charger_mac));
         assert!(!reading_silent.on_wrist);
         assert!(!reading_silent.is_unlocked);
-        assert!(reading_silent.device_name.contains("Sin señal reciente") || reading_silent.device_name.contains("Fuera de muñeca"));
+        assert!(reading_silent.device_name.contains("No recent signal") || reading_silent.device_name.contains("Off wrist"));
     }
 
     #[test]
