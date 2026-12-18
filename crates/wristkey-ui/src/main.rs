@@ -483,12 +483,33 @@ async fn download_and_install_update(download_url: String) -> Result<(), String>
             return Err("Downloaded file is not a valid Windows executable".to_string());
         }
 
-        let mut run_cmd = std::process::Command::new(&target_exe);
         #[cfg(windows)]
-        run_cmd.creation_flags(CREATE_NO_WINDOW);
-        run_cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch update installer: {}", e))?;
+        {
+            let ps_script = format!(
+                "Wait-Process -Id {} -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; Start-Process -FilePath '{}'",
+                std::process::id(),
+                target_path.replace('\'', "''")
+            );
+            let mut run_cmd = std::process::Command::new("powershell.exe");
+            run_cmd.creation_flags(CREATE_NO_WINDOW);
+            run_cmd
+                .args(&[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &ps_script,
+                ])
+                .spawn()
+                .map_err(|e| format!("Failed to launch update installer: {}", e))?;
+        }
+        #[cfg(not(windows))]
+        {
+            std::process::Command::new(&target_exe)
+                .spawn()
+                .map_err(|e| format!("Failed to launch update installer: {}", e))?;
+        }
 
         std::process::exit(0);
     })
