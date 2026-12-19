@@ -65,6 +65,7 @@ pub struct UpdateInfo {
 struct DeviceEntry {
     device: DiscoveredDeviceDto,
     last_seen: Instant,
+    last_confirmed_on_wrist: Option<Instant>,
     smoothed_rssi_f32: f32,
 }
 
@@ -644,13 +645,20 @@ fn resolve_watch_wrist_state(
     prev_on_wrist: Option<bool>,
     prev_unlocked: Option<bool>,
     prev_explicitly_off_wrist: bool,
+    on_wrist_grace_active: bool,
 ) -> (bool, bool, bool) {
     let is_state_frame =
         frame.message_type == TYPE_NEARBY_INFO || frame.message_type == TYPE_MAGIC_SWITCH;
     if !is_state_frame {
-        let default_state = irk_matched;
+        if on_wrist_grace_active {
+            return (
+                prev_on_wrist.unwrap_or(irk_matched),
+                prev_unlocked.unwrap_or(true),
+                prev_explicitly_off_wrist,
+            );
+        }
         return (
-            prev_on_wrist.unwrap_or(default_state),
+            false,
             prev_unlocked.unwrap_or(true),
             prev_explicitly_off_wrist,
         );
@@ -664,7 +672,7 @@ fn resolve_watch_wrist_state(
         return (false, false, true);
     }
 
-    if prev_on_wrist == Some(true) && !frame.is_locked {
+    if prev_on_wrist == Some(true) && on_wrist_grace_active && !frame.is_locked {
         return (true, true, false);
     }
 
@@ -771,68 +779,108 @@ fn start_background_scanner() {
                     }
 
                     if let Ok(mut lock) = DEVICES.lock() {
-                        let (is_new, prev_on_wrist, prev_unlocked, prev_explicitly_off_wrist, was_confirmed, prev_rssi) =
-                            if let Some(existing) = lock.get(&mac_str) {
-                                (
-                                    false,
-                                    Some(existing.device.on_wrist),
-                                    Some(existing.device.is_unlocked),
-                                    existing.device.explicitly_off_wrist,
-                                    existing.device.is_confirmed_watch,
-                                    Some(existing.smoothed_rssi_f32),
-                                )
-                            } else {
-                                (true, None, None, false, false, None)
-                            };
+                        let now = Instant::now();
+                        let (
+                            is_new,
+                            prev_on_wrist,
+                            prev_unlocked,
+                            prev_explicitly_off_wrist,
+                            prev_last_confirmed_on_wrist,
+                            prev_action_label,
+                            was_confirmed,
+                            prev_rssi,
+                        ) = if let Some(existing) = lock.get(&mac_str) {
+                            (
+                                false,
+                                Some(existing.device.on_wrist),
+                                Some(existing.device.is_unlocked),
+                                existing.device.explicitly_off_wrist,
+                                existing.last_confirmed_on_wrist,
+                                Some(existing.device.action_label.clone()),
+                                existing.device.is_confirmed_watch,
+                                Some(existing.smoothed_rssi_f32),
+                            )
+                        } else {
+                            (true, None, None, false, None, None, false, None)
+                        };
+
+                        let on_wrist_grace_active = prev_last_confirmed_on_wrist
+                            .map(|t| now.duration_since(t).as_secs_f32() <= 15.0)
+                            .unwrap_or(false);
 
                         let smoothed_rssi_f32 = smooth_rssi(prev_rssi, event.rssi);
 
-                        let (on_wrist, is_unlocked, explicitly_off_wrist, is_confirmed_watch, frame_desc, action_label, raw_hex, device_class) =
-                            if let Some(ref frame) = event.apple_frame {
-                                let (on_wrist, is_unlocked, explicitly_off_wrist) = resolve_watch_wrist_state(
+                        let (
+                            on_wrist,
+                            is_unlocked,
+                            explicitly_off_wrist,
+                            last_confirmed_on_wrist,
+                            is_confirmed_watch,
+                            frame_desc,
+                            action_label,
+                            raw_hex,
+                            device_class,
+                        ) = if let Some(ref frame) = event.apple_frame {
+                            let (on_wrist, is_unlocked, explicitly_off_wrist) =
+                                resolve_watch_wrist_state(
                                     frame,
                                     irk_matched,
                                     prev_on_wrist,
                                     prev_unlocked,
                                     prev_explicitly_off_wrist,
+                                    on_wrist_grace_active,
                                 );
-                                let confirmed =
-                                    irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
-                                let frame_desc = format!(
-                                    "{} (0x{:02X})",
-                                    frame.message_type_name, frame.message_type
-                                );
-                                let action_label = frame
-                                    .action_name
-                                    .clone()
-                                    .unwrap_or_else(|| frame.message_type_name.clone());
-                                let raw_hex = hex_encode(&frame.raw_payload);
-                                (
-                                    on_wrist,
-                                    is_unlocked,
-                                    explicitly_off_wrist,
-                                    confirmed,
-                                    frame_desc,
-                                    action_label,
-                                    raw_hex,
-                                    frame.device_class,
-                                )
+                            let last_confirmed_on_wrist = if frame.is_on_wrist_and_unlocked {
+                                Some(now)
+                            } else if explicitly_off_wrist {
+                                None
                             } else {
-                                // Only reachable when irk_matched is true
-                                (
-                                    prev_on_wrist.unwrap_or(true),
-                                    prev_unlocked.unwrap_or(true),
-                                    false,
-                                    true,
-                                    "BLE (IRK)".to_string(),
-                                    event
-                                        .local_name
-                                        .clone()
-                                        .unwrap_or_else(|| "IRK Match".to_string()),
-                                    String::new(),
-                                    None,
-                                )
+                                prev_last_confirmed_on_wrist
                             };
+                            let confirmed =
+                                irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
+                            let frame_desc = format!(
+                                "{} (0x{:02X})",
+                                frame.message_type_name, frame.message_type
+                            );
+                            let action_label = frame
+                                .action_name
+                                .clone()
+                                .unwrap_or_else(|| frame.message_type_name.clone());
+                            let raw_hex = hex_encode(&frame.raw_payload);
+                            (
+                                on_wrist,
+                                is_unlocked,
+                                explicitly_off_wrist,
+                                last_confirmed_on_wrist,
+                                confirmed,
+                                frame_desc,
+                                action_label,
+                                raw_hex,
+                                frame.device_class,
+                            )
+                        } else {
+                            // Only reachable when irk_matched is true
+                            let on_wrist = if on_wrist_grace_active {
+                                prev_on_wrist.unwrap_or(true)
+                            } else {
+                                false
+                            };
+                            (
+                                on_wrist,
+                                prev_unlocked.unwrap_or(true),
+                                false,
+                                prev_last_confirmed_on_wrist,
+                                true,
+                                "BLE (IRK)".to_string(),
+                                event
+                                    .local_name
+                                    .clone()
+                                    .unwrap_or_else(|| "IRK Match".to_string()),
+                                String::new(),
+                                None,
+                            )
+                        };
 
                         let name = if irk_matched {
                             if on_wrist {
@@ -852,7 +900,10 @@ fn start_background_scanner() {
                             "Apple Device (Apple Watch candidate)".to_string()
                         };
 
-                        if is_new || prev_on_wrist != Some(on_wrist) {
+                        if is_new
+                            || prev_on_wrist != Some(on_wrist)
+                            || prev_action_label.as_deref() != Some(action_label.as_str())
+                        {
                             log::info!(
                                 "BLE Watch state [{}]: rssi={} dBm, confirmed={}, irk={}, on_wrist={}, frame='{}', action='{}', dev_class={:?}, raw={}",
                                 mac_str,
@@ -892,7 +943,8 @@ fn start_background_scanner() {
                             mac_str,
                             DeviceEntry {
                                 device: dto,
-                                last_seen: Instant::now(),
+                                last_seen: now,
+                                last_confirmed_on_wrist,
                                 smoothed_rssi_f32,
                             },
                         );
@@ -1011,10 +1063,11 @@ fn start_native_proximity_engine() {
                 && now >= lock_cooldown_until
             {
                 // What constitutes being "Away"?
-                // 1. Explicit Off-Wrist: watch explicitly reported passcode lock, charger, or off-wrist
-                //    (do NOT trigger immediate off-wrist lock simply because the watch screen went idle)
+                // 1. Explicit Off-Wrist: watch explicitly reported passcode lock, charger, or off-wrist,
+                //    or remained idle without any on-wrist beacon beyond the 15s grace window.
                 let explicit_off_wrist = settings.require_on_wrist
-                    && reading.explicitly_off_wrist
+                    && reading.is_confirmed_watch
+                    && (reading.explicitly_off_wrist || !reading.on_wrist)
                     && reading.seconds_since_last_packet <= 6.0;
 
                 // 2. Physical Departure: device is lost or smoothed RSSI is below lock threshold
@@ -1235,6 +1288,11 @@ mod tests {
                 last_seen_ms_ago: age_ms,
             },
             last_seen: Instant::now() - std::time::Duration::from_millis(age_ms),
+            last_confirmed_on_wrist: if on_wrist {
+                Some(Instant::now() - std::time::Duration::from_millis(age_ms))
+            } else {
+                None
+            },
             smoothed_rssi_f32: rssi as f32,
         }
     }
@@ -1707,26 +1765,37 @@ mod tests {
     fn test_resolve_watch_wrist_state_preserves_state_on_handoff_and_idle() {
         use wristkey_core::continuity::AppleContinuityFrame;
 
-        // Handoff (0x0C) frame must preserve prior on-wrist state even without IRK
+        // Handoff (0x0C) frame must preserve prior on-wrist state within the 15s grace window
         let handoff = AppleContinuityFrame::parse(&[0x0C, 0x04, 0x01, 0x02, 0x03, 0x04]).unwrap();
         let (on_wrist, unlocked, explicit_off) =
-            resolve_watch_wrist_state(&handoff, false, Some(true), Some(true), false);
+            resolve_watch_wrist_state(&handoff, false, Some(true), Some(true), false, true);
         assert!(on_wrist);
         assert!(unlocked);
         assert!(!explicit_off);
 
-        // Unlocked Nearby Info Idle (action 0x03, locked=0) must not flicker off-wrist
+        // Unlocked Nearby Info Idle (action 0x03, locked=0) must not flicker off-wrist during grace
         let idle = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x44, 0x11, 0x22, 0x33]).unwrap();
         let (on_wrist_idle, unlocked_idle, explicit_off_idle) =
-            resolve_watch_wrist_state(&idle, false, Some(true), Some(true), false);
+            resolve_watch_wrist_state(&idle, false, Some(true), Some(true), false, true);
         assert!(on_wrist_idle);
         assert!(unlocked_idle);
         assert!(!explicit_off_idle);
 
+        // Once grace expires (>15s without an on-wrist beacon), Idle/Handoff transitions to off-wrist
+        let (on_wrist_expired, unlocked_expired, explicit_off_expired) =
+            resolve_watch_wrist_state(&idle, false, Some(true), Some(true), false, false);
+        assert!(!on_wrist_expired);
+        assert!(unlocked_expired);
+        assert!(!explicit_off_expired);
+
+        let (on_wrist_handoff_expired, _, _) =
+            resolve_watch_wrist_state(&handoff, false, Some(true), Some(true), false, false);
+        assert!(!on_wrist_handoff_expired);
+
         // Locked Nearby Info (status bit 0x20 set) must immediately mark explicitly off-wrist
         let locked = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x64, 0x11, 0x22, 0x33]).unwrap();
         let (on_wrist_locked, unlocked_locked, explicit_off_locked) =
-            resolve_watch_wrist_state(&locked, false, Some(true), Some(true), false);
+            resolve_watch_wrist_state(&locked, false, Some(true), Some(true), false, true);
         assert!(!on_wrist_locked);
         assert!(!unlocked_locked);
         assert!(explicit_off_locked);
@@ -1734,7 +1803,7 @@ mod tests {
         // Magic Switch off-wrist (0x03) must immediately mark explicitly off-wrist
         let magic_off = AppleContinuityFrame::parse(&[0x0B, 0x03, 0x01, 0x02, 0x03]).unwrap();
         let (on_wrist_ms, unlocked_ms, explicit_off_ms) =
-            resolve_watch_wrist_state(&magic_off, false, Some(true), Some(true), false);
+            resolve_watch_wrist_state(&magic_off, false, Some(true), Some(true), false, true);
         assert!(!on_wrist_ms);
         assert!(!unlocked_ms);
         assert!(explicit_off_ms);
