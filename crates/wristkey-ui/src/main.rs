@@ -190,9 +190,15 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
         .map(|s| s.unlock_threshold_dbm as f32)
         .unwrap_or(-58.0);
 
+    let has_irk_configured = IRK_RESOLVER
+        .lock()
+        .ok()
+        .map(|r| r.is_some())
+        .unwrap_or(false);
+
     if let Ok(lock) = DEVICES.lock() {
         // If an IRK is configured and a matching watch is in range, always prefer the most recently seen IRK match.
-        // This handles 15-minute RPA rotation deterministically and ignores coworkers' watches.
+        // This handles 15-minute RPA rotation deterministically and ignores coworkers' watches or other Apple devices.
         let irk_target = lock
             .values()
             .filter(|e| e.device.irk_matched && e.device.rssi >= -88)
@@ -207,7 +213,19 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
             watches.first().copied()
         };
 
-        let target = if irk_target.is_some() {
+        let pick_fresh_watch_handoff = |old_mac: &str| {
+            lock.values()
+                .filter(|e| {
+                    e.device.mac != old_mac
+                        && e.device.is_confirmed_watch
+                        && e.device.on_wrist
+                        && now.duration_since(e.last_seen).as_secs_f32() < 3.0
+                        && e.device.rssi >= -65
+                })
+                .max_by(|a, b| a.device.rssi.cmp(&b.device.rssi))
+        };
+
+        let target = if has_irk_configured || irk_target.is_some() {
             irk_target
         } else if let Some(ref m) = mac {
             if let Some(entry) = lock.get(m) {
@@ -215,23 +233,14 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
                 // Allow RPA rotation handoff if the old MAC has been silent for >= 20 seconds
                 // AND a replacement confirmed on-wrist Apple Watch is present at desk proximity (>= -65 dBm).
                 if elapsed >= 20.0 {
-                    let fresh_watch = lock
-                        .values()
-                        .filter(|e| {
-                            e.device.mac != *m
-                                && e.device.is_confirmed_watch
-                                && e.device.on_wrist
-                                && now.duration_since(e.last_seen).as_secs_f32() < 3.0
-                                && e.device.rssi >= -65
-                        })
-                        .max_by(|a, b| a.device.rssi.cmp(&b.device.rssi));
-
-                    Some(fresh_watch.unwrap_or(entry))
+                    Some(pick_fresh_watch_handoff(m).unwrap_or(entry))
                 } else {
                     Some(entry)
                 }
             } else {
-                pick_best()
+                // Selected MAC left range/pruned: never hijack generic Apple candidates (Apple TV, iPad, iPhone).
+                // Only allow seamless handoff to a confirmed on-wrist watch right at the desk.
+                pick_fresh_watch_handoff(m)
             }
         } else {
             pick_best()
@@ -1729,6 +1738,69 @@ mod tests {
         assert!(!on_wrist_ms);
         assert!(!unlocked_ms);
         assert!(explicit_off_ms);
+    }
+
+    #[test]
+    fn test_selected_watch_leaving_does_not_hijack_apple_tv_candidate() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let old_watch_mac = "AA:BB:CC:DD:EE:01".to_string();
+        let apple_tv_mac = "AA:BB:CC:DD:EE:99".to_string();
+
+        if let Ok(mut lock) = DEVICES.lock() {
+            lock.clear();
+            lock.insert(
+                apple_tv_mac.clone(),
+                make_entry(
+                    &apple_tv_mac,
+                    "Apple Device (Apple Watch candidate)",
+                    -48,
+                    false,
+                    true,
+                    false,
+                    false,
+                    0,
+                ),
+            );
+        }
+
+        let reading = get_live_proximity(Some(old_watch_mac));
+        assert!(reading.is_lost);
+        assert!(reading.current_mac.is_empty());
+    }
+
+    #[test]
+    fn test_irk_configured_never_falls_back_to_non_irk_device() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let other_watch_mac = "AA:BB:CC:DD:EE:77".to_string();
+        let resolver = IrkResolver::from_hex("00112233445566778899aabbccddeeff").unwrap();
+
+        if let Ok(mut r) = IRK_RESOLVER.lock() {
+            *r = Some(resolver);
+        }
+        if let Ok(mut lock) = DEVICES.lock() {
+            lock.clear();
+            lock.insert(
+                other_watch_mac.clone(),
+                make_entry(
+                    &other_watch_mac,
+                    "Apple Watch (On wrist & unlocked)",
+                    -45,
+                    true,
+                    true,
+                    true,
+                    false,
+                    0,
+                ),
+            );
+        }
+
+        let reading = get_live_proximity(None);
+        if let Ok(mut r) = IRK_RESOLVER.lock() {
+            *r = None;
+        }
+
+        assert!(reading.is_lost);
+        assert!(reading.current_mac.is_empty());
     }
 }
 
