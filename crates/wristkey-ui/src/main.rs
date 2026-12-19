@@ -69,6 +69,10 @@ struct DeviceEntry {
     smoothed_rssi_f32: f32,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct EngineSettings {
     pub auto_lock_enabled: bool,
@@ -79,6 +83,10 @@ pub struct EngineSettings {
     pub tracked_mac: Option<String>,
     #[serde(default)]
     pub target_irk_hex: Option<String>,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
 }
 
 impl Default for EngineSettings {
@@ -91,6 +99,8 @@ impl Default for EngineSettings {
             unlock_threshold_dbm: -58,
             tracked_mac: None,
             target_irk_hex: None,
+            minimize_to_tray: true,
+            start_minimized: false,
         }
     }
 }
@@ -592,6 +602,16 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         if enabled {
             if let Ok(exe_path) = std::env::current_exe() {
                 let path_str = exe_path.to_string_lossy().to_string();
+                let start_minimized = ENGINE_SETTINGS
+                    .lock()
+                    .ok()
+                    .map(|s| s.start_minimized)
+                    .unwrap_or(false);
+                let run_value = if start_minimized {
+                    format!("\"{}\" --minimized", path_str)
+                } else {
+                    format!("\"{}\"", path_str)
+                };
                 let mut cmd = Command::new("reg.exe");
                 cmd.creation_flags(CREATE_NO_WINDOW);
                 let status = cmd
@@ -603,7 +623,7 @@ fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
                         "/t",
                         "REG_SZ",
                         "/d",
-                        &format!("\"{}\"", path_str),
+                        &run_value,
                         "/f",
                     ])
                     .status();
@@ -1006,9 +1026,19 @@ fn update_engine_settings(mut new_settings: EngineSettings) -> Result<(), String
         }
     }
 
+    let start_minimized_changed = ENGINE_SETTINGS
+        .lock()
+        .ok()
+        .map(|g| g.start_minimized != new_settings.start_minimized)
+        .unwrap_or(false);
+
     if let Ok(mut guard) = ENGINE_SETTINGS.lock() {
         *guard = new_settings.clone();
         save_settings(&new_settings);
+    }
+
+    if start_minimized_changed {
+        sync_autostart_path_if_enabled();
     }
     Ok(())
 }
@@ -1212,11 +1242,82 @@ fn main() {
     start_ipc_server();
 
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let minimize_to_tray = ENGINE_SETTINGS
+                    .lock()
+                    .ok()
+                    .map(|s| s.minimize_to_tray)
+                    .unwrap_or(true);
+                if minimize_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
+            use tauri::menu::{Menu, MenuItem};
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             use tauri::Manager;
+
+            let open_item = MenuItem::with_id(app, "open", "Open WristKey", true, None::<&str>)?;
+            let lock_item = MenuItem::with_id(app, "lock", "Lock PC Now", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit WristKey", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &lock_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .tooltip("WristKey")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "lock" => {
+                        let _ = lock_workstation();
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(window) = tray.app_handle().get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
+
+            let launched_minimized = std::env::args().any(|a| a == "--minimized")
+                || ENGINE_SETTINGS
+                    .lock()
+                    .ok()
+                    .map(|s| s.start_minimized)
+                    .unwrap_or(false);
+
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = window.set_icon(icon.clone());
+                }
+                if launched_minimized {
+                    let _ = window.hide();
                 }
             }
             Ok(())

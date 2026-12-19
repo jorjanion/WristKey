@@ -25,6 +25,8 @@ let isSetupCompleted = localStorage.getItem("wristkey_setup_completed") === "tru
 let autoLockEnabled = localStorage.getItem("wristkey_auto_lock") !== "false";
 let autoUnlockEnabled = localStorage.getItem("wristkey_auto_unlock") !== "false";
 let requireWristEnabled = localStorage.getItem("wristkey_require_wrist") !== "false";
+let minimizeToTrayEnabled = localStorage.getItem("wristkey_minimize_to_tray") !== "false";
+let startMinimizedEnabled = localStorage.getItem("wristkey_start_minimized") === "true";
 
 async function syncEngineSettings() {
     try {
@@ -36,7 +38,9 @@ async function syncEngineSettings() {
                 lock_threshold_dbm: lockThreshold,
                 unlock_threshold_dbm: unlockThreshold,
                 tracked_mac: selectedMac,
-                target_irk_hex: targetIrkHex || null
+                target_irk_hex: targetIrkHex || null,
+                minimize_to_tray: minimizeToTrayEnabled,
+                start_minimized: startMinimizedEnabled
             }
         });
     } catch (_) {}
@@ -49,6 +53,8 @@ async function loadEngineSettings() {
             autoLockEnabled = s.auto_lock_enabled;
             autoUnlockEnabled = s.auto_unlock_enabled;
             requireWristEnabled = s.require_on_wrist;
+            if (typeof s.minimize_to_tray === "boolean") minimizeToTrayEnabled = s.minimize_to_tray;
+            if (typeof s.start_minimized === "boolean") startMinimizedEnabled = s.start_minimized;
             lockThreshold = s.lock_threshold_dbm;
             unlockThreshold = s.unlock_threshold_dbm;
             if (s.tracked_mac) {
@@ -66,15 +72,21 @@ async function loadEngineSettings() {
             localStorage.setItem("wristkey_auto_lock", autoLockEnabled);
             localStorage.setItem("wristkey_auto_unlock", autoUnlockEnabled);
             localStorage.setItem("wristkey_require_wrist", requireWristEnabled);
+            localStorage.setItem("wristkey_minimize_to_tray", minimizeToTrayEnabled);
+            localStorage.setItem("wristkey_start_minimized", startMinimizedEnabled);
             localStorage.setItem("wristkey_lock_thresh", lockThreshold);
             localStorage.setItem("wristkey_unlock_thresh", unlockThreshold);
 
             const chkAutoLock = document.getElementById("chk-auto-lock");
             const chkAutoUnlock = document.getElementById("chk-auto-unlock");
             const chkRequireWrist = document.getElementById("chk-require-wrist");
+            const chkMinimizeToTray = document.getElementById("chk-minimize-to-tray");
+            const chkStartMinimized = document.getElementById("chk-start-minimized");
             if (chkAutoLock) chkAutoLock.checked = autoLockEnabled;
             if (chkAutoUnlock) chkAutoUnlock.checked = autoUnlockEnabled;
             if (chkRequireWrist) chkRequireWrist.checked = requireWristEnabled;
+            if (chkMinimizeToTray) chkMinimizeToTray.checked = minimizeToTrayEnabled;
+            if (chkStartMinimized) chkStartMinimized.checked = startMinimizedEnabled;
 
             const sliderUnlock = document.getElementById("slider-unlock");
             const sliderLock = document.getElementById("slider-lock");
@@ -770,6 +782,8 @@ function initDashboardHandlers() {
     const chkAutoUnlock = document.getElementById("chk-auto-unlock");
     const chkRequireWrist = document.getElementById("chk-require-wrist");
     const chkAutostart = document.getElementById("chk-autostart");
+    const chkMinimizeToTray = document.getElementById("chk-minimize-to-tray");
+    const chkStartMinimized = document.getElementById("chk-start-minimized");
 
     const btnLockNow = document.getElementById("btn-dash-lock-now");
     const btnCalibrate = document.getElementById("btn-dash-calibrate");
@@ -799,6 +813,24 @@ function initDashboardHandlers() {
         chkRequireWrist.addEventListener("change", (e) => {
             requireWristEnabled = e.target.checked;
             localStorage.setItem("wristkey_require_wrist", requireWristEnabled);
+            syncEngineSettings();
+        });
+    }
+
+    if (chkMinimizeToTray) {
+        chkMinimizeToTray.checked = minimizeToTrayEnabled;
+        chkMinimizeToTray.addEventListener("change", (e) => {
+            minimizeToTrayEnabled = e.target.checked;
+            localStorage.setItem("wristkey_minimize_to_tray", minimizeToTrayEnabled);
+            syncEngineSettings();
+        });
+    }
+
+    if (chkStartMinimized) {
+        chkStartMinimized.checked = startMinimizedEnabled;
+        chkStartMinimized.addEventListener("change", (e) => {
+            startMinimizedEnabled = e.target.checked;
+            localStorage.setItem("wristkey_start_minimized", startMinimizedEnabled);
             syncEngineSettings();
         });
     }
