@@ -38,6 +38,7 @@ let autoUnlockEnabled = localStorage.getItem("wristkey_auto_unlock") !== "false"
 let requireWristEnabled = localStorage.getItem("wristkey_require_wrist") !== "false";
 let minimizeToTrayEnabled = localStorage.getItem("wristkey_minimize_to_tray") !== "false";
 let startMinimizedEnabled = localStorage.getItem("wristkey_start_minimized") === "true";
+let skipFullscreenEnabled = localStorage.getItem("wristkey_skip_fullscreen") === "true";
 
 async function syncEngineSettings() {
     try {
@@ -51,7 +52,8 @@ async function syncEngineSettings() {
                 tracked_mac: selectedMac,
                 target_irk_hex: targetIrkHex || null,
                 minimize_to_tray: minimizeToTrayEnabled,
-                start_minimized: startMinimizedEnabled
+                start_minimized: startMinimizedEnabled,
+                skip_lock_in_fullscreen: skipFullscreenEnabled
             }
         });
     } catch (_) {}
@@ -76,6 +78,7 @@ async function loadEngineSettings() {
             requireWristEnabled = s.require_on_wrist;
             if (typeof s.minimize_to_tray === "boolean") minimizeToTrayEnabled = s.minimize_to_tray;
             if (typeof s.start_minimized === "boolean") startMinimizedEnabled = s.start_minimized;
+            if (typeof s.skip_lock_in_fullscreen === "boolean") skipFullscreenEnabled = s.skip_lock_in_fullscreen;
             lockThreshold = s.lock_threshold_dbm;
             unlockThreshold = s.unlock_threshold_dbm;
             if (s.tracked_mac) {
@@ -97,6 +100,7 @@ async function loadEngineSettings() {
             localStorage.setItem("wristkey_require_wrist", requireWristEnabled);
             localStorage.setItem("wristkey_minimize_to_tray", minimizeToTrayEnabled);
             localStorage.setItem("wristkey_start_minimized", startMinimizedEnabled);
+            localStorage.setItem("wristkey_skip_fullscreen", skipFullscreenEnabled);
             localStorage.setItem("wristkey_lock_thresh", lockThreshold);
             localStorage.setItem("wristkey_unlock_thresh", unlockThreshold);
 
@@ -105,11 +109,13 @@ async function loadEngineSettings() {
             const chkRequireWrist = document.getElementById("chk-require-wrist");
             const chkMinimizeToTray = document.getElementById("chk-minimize-to-tray");
             const chkStartMinimized = document.getElementById("chk-start-minimized");
+            const chkSkipFullscreen = document.getElementById("chk-skip-fullscreen");
             if (chkAutoLock) chkAutoLock.checked = autoLockEnabled;
             if (chkAutoUnlock) chkAutoUnlock.checked = autoUnlockEnabled;
             if (chkRequireWrist) chkRequireWrist.checked = requireWristEnabled;
             if (chkMinimizeToTray) chkMinimizeToTray.checked = minimizeToTrayEnabled;
             if (chkStartMinimized) chkStartMinimized.checked = startMinimizedEnabled;
+            if (chkSkipFullscreen) chkSkipFullscreen.checked = skipFullscreenEnabled;
 
             const sliderUnlock = document.getElementById("slider-unlock");
             const sliderLock = document.getElementById("slider-lock");
@@ -850,7 +856,9 @@ function initVaultHandlers() {
                     if (res.suggested_domain && domainInput) domainInput.value = res.suggested_domain;
                     if (res.suggested_username && usernameInput) usernameInput.value = res.suggested_username;
                 } else {
-                    setFeedback(vaultFeedback, `❌ ${res.message}`, "var(--danger)");
+                    const localized = res.error_key ? t(res.error_key) : res.message;
+                    const errMsg = localized !== res.error_key ? `${localized} (${res.error_code})` : res.message;
+                    setFeedback(vaultFeedback, `❌ ${errMsg}`, "var(--danger)");
                 }
             } catch (err) {
                 setFeedback(vaultFeedback, `❌ ${String(err)}`, "var(--danger)");
@@ -875,6 +883,11 @@ function initDashboardHandlers() {
     const chkAutostart = document.getElementById("chk-autostart");
     const chkMinimizeToTray = document.getElementById("chk-minimize-to-tray");
     const chkStartMinimized = document.getElementById("chk-start-minimized");
+    const chkSkipFullscreen = document.getElementById("chk-skip-fullscreen");
+
+    const btnPause15 = document.getElementById("btn-pause-15");
+    const btnPause60 = document.getElementById("btn-pause-60");
+    const btnResumeProtect = document.getElementById("btn-resume-protect");
 
     const btnLockNow = document.getElementById("btn-dash-lock-now");
     const btnCalibrate = document.getElementById("btn-dash-calibrate");
@@ -923,6 +936,36 @@ function initDashboardHandlers() {
             startMinimizedEnabled = e.target.checked;
             localStorage.setItem("wristkey_start_minimized", startMinimizedEnabled);
             syncEngineSettings();
+        });
+    }
+
+    if (chkSkipFullscreen) {
+        chkSkipFullscreen.checked = skipFullscreenEnabled;
+        chkSkipFullscreen.addEventListener("change", (e) => {
+            skipFullscreenEnabled = e.target.checked;
+            localStorage.setItem("wristkey_skip_fullscreen", skipFullscreenEnabled);
+            syncEngineSettings();
+        });
+    }
+
+    if (btnPause15) {
+        btnPause15.addEventListener("click", async () => {
+            const st = await invoke("set_protection_pause", { minutes: 15 }).catch(() => null);
+            if (st) renderProtectionStatus(st);
+        });
+    }
+
+    if (btnPause60) {
+        btnPause60.addEventListener("click", async () => {
+            const st = await invoke("set_protection_pause", { minutes: 60 }).catch(() => null);
+            if (st) renderProtectionStatus(st);
+        });
+    }
+
+    if (btnResumeProtect) {
+        btnResumeProtect.addEventListener("click", async () => {
+            const st = await invoke("resume_protection").catch(() => null);
+            if (st) renderProtectionStatus(st);
         });
     }
 
@@ -987,8 +1030,46 @@ function initQuickLock() {
     }
 }
 
+function renderProtectionStatus(st) {
+    const btBanner = document.getElementById("bt-status-banner");
+    const btDetail = document.getElementById("bt-status-detail");
+    if (btBanner && btDetail) {
+        if (!st.bluetooth_active && st.bluetooth_error) {
+            btDetail.textContent = st.bluetooth_error;
+            btBanner.style.display = "flex";
+        } else {
+            btBanner.style.display = "none";
+        }
+    }
+
+    const motorStatus = document.getElementById("dash-motor-status");
+    const motorDesc = document.getElementById("dash-motor-desc");
+    const btnResume = document.getElementById("btn-resume-protect");
+    if (motorStatus) {
+        if (st.paused) {
+            const mins = st.remaining_seconds ? Math.max(1, Math.ceil(st.remaining_seconds / 60)) : null;
+            motorStatus.textContent = mins ? t("dash.val_paused_mins", { mins }) : t("dash.val_paused");
+            motorStatus.className = "dash-val";
+            motorStatus.style.color = "var(--warning)";
+            if (motorDesc) motorDesc.textContent = t("dash.desc_paused");
+            if (btnResume) btnResume.style.display = "inline-flex";
+        } else {
+            motorStatus.textContent = t("dash.val_active");
+            motorStatus.className = "dash-val green";
+            motorStatus.style.color = "";
+            if (motorDesc) motorDesc.textContent = t("dash.desc_monitoring");
+            if (btnResume) btnResume.style.display = "none";
+        }
+    }
+}
+
 async function pollLiveProximityOnce() {
     if (!isScanning || document.hidden) return;
+
+    try {
+        const st = await invoke("get_protection_status");
+        if (st) renderProtectionStatus(st);
+    } catch (_) {}
 
     try {
         const reading = await invoke("get_live_proximity", { mac: selectedMac });

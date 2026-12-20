@@ -61,6 +61,9 @@ fn main() {
     engine::start_ipc_server();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let minimize_to_tray = ENGINE_SETTINGS
