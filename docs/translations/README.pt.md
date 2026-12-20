@@ -57,7 +57,7 @@ O Windows inclui um recurso chamado *Bloqueio Dinâmico* (Dynamic Lock), mas ele
 ## 📥 Instalação
 
 Baixe o instalador oficial na página de **[GitHub Releases](https://github.com/jorjanion/WristKey/releases)**:
-* 📦 **[WristKey_0.5.2_x64-setup.exe](https://github.com/jorjanion/WristKey/releases/download/v0.5.2/WristKey_0.5.2_x64-setup.exe)**
+* **[Baixar o instalador mais recente para Windows (.exe)](https://github.com/jorjanion/WristKey/releases/latest)**
 
 ---
 

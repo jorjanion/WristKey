@@ -57,7 +57,7 @@ Windows bietet die Funktion *Dynamische Sperre* (Dynamic Lock), die jedoch im Al
 ## 📥 Installation
 
 Laden Sie das offizielle Installationsprogramm von der **[GitHub Releases](https://github.com/jorjanion/WristKey/releases)**-Seite herunter:
-* 📦 **[WristKey_0.5.2_x64-setup.exe](https://github.com/jorjanion/WristKey/releases/download/v0.5.2/WristKey_0.5.2_x64-setup.exe)**
+* **[Neuesten Windows-Installer herunterladen (.exe)](https://github.com/jorjanion/WristKey/releases/latest)**
 
 ---
 

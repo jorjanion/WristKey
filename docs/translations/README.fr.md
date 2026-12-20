@@ -64,7 +64,7 @@ Tout comme la fonction native **Auto Unlock sur macOS** et **`watch-unlock-rs` s
 ## 📥 Installation
 
 Téléchargez l'installateur officiel depuis la section **[GitHub Releases](https://github.com/jorjanion/WristKey/releases)** :
-* 📦 **[WristKey_0.5.2_x64-setup.exe](https://github.com/jorjanion/WristKey/releases/download/v0.5.2/WristKey_0.5.2_x64-setup.exe)**
+* **[Télécharger le dernier installateur Windows (.exe)](https://github.com/jorjanion/WristKey/releases/latest)**
 
 Lancez le fichier `.exe` pour installer WristKey avec son raccourci bureau et son service en arrière-plan.
 

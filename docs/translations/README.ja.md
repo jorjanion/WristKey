@@ -57,7 +57,7 @@ Windows には標準で「動的ロック」（Dynamic Lock）が備わってい
 ## 📥 インストール方法
 
 **[GitHub Releases 公式ページ](https://github.com/jorjanion/WristKey/releases)** からインストーラーをダウンロードしてください：
-* 📦 **[WristKey_0.5.2_x64-setup.exe](https://github.com/jorjanion/WristKey/releases/download/v0.5.2/WristKey_0.5.2_x64-setup.exe)**
+* **[最新の Windows インストーラーをダウンロード (.exe)](https://github.com/jorjanion/WristKey/releases/latest)**
 
 ---
 

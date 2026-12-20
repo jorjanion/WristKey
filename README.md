@@ -47,7 +47,7 @@ Windows includes a feature named *Dynamic Lock*, but it falls short for daily pr
 | Feature | Windows Dynamic Lock | WristKey |
 | :--- | :--- | :--- |
 | **Walk-Away Auto-Lock** | ❌ Slow (waits up to 1-2 minutes) | ✅ **Instant & Configurable** (asymmetric RSSI filter) |
-| **Approach Auto-Unlock** | ❌ Not supported (lock only) | ✅ **Hands-Free Automatic Unlock** (Credential Provider) |
+| **Approach Auto-Unlock** | ❌ Not supported (lock only) | ✅ **Display Wake & Lock Screen Prompt** (Credential Provider V2 in development) |
 | **On-Wrist Optical Check** | ❌ None (remains active on desk/charger) | ✅ **Continuity 0x004C Verified** (revokes access when taken off) |
 | **Battery Consumption** | ❌ High (continuous classic Bluetooth polling) | ✅ **Ultra-Low Power** (passive BLE advertisements) |
 | **Address Privacy (RPA)** | ❌ Fails when BLE MAC rotates | ✅ **Hardware AES-128 IRK Resolution** (`ah(IRK, prand)`) |
@@ -56,16 +56,16 @@ Windows includes a feature named *Dynamic Lock*, but it falls short for daily pr
 ---
 
 Similar to the native **Auto Unlock feature in macOS** and **`watch-unlock-rs` in Linux**, **WristKey** continuously monitors your Apple Watch in the background via Bluetooth Low Energy (BLE):
-- 🔒 **Automatically locks your PC** whenever you step away from your desk.
-- 🔓 **Wakes the display and logs you back in** the moment you sit down.
-- 🛑 **Optical On-Wrist Security:** If you take off the watch or lock it with a passcode, access is immediately revoked.
+- Automatically locks your PC whenever you step away from your desk.
+- Wakes the display and prompts the lock screen the moment you sit down (full automatic sign-in via Credential Provider V2 is in development).
+- Optical On-Wrist Security: if you take off the watch or lock it with a passcode, access is immediately revoked.
 
 ---
 
 ## 📥 Installation
 
-Download the official standalone installer from the **[GitHub Releases](https://github.com/jorjanion/WristKey/releases)** page:
-* 📦 **[WristKey_0.5.2_x64-setup.exe](https://github.com/jorjanion/WristKey/releases/download/v0.5.2/WristKey_0.5.2_x64-setup.exe)**
+Download the official standalone installer from the **[GitHub Releases](https://github.com/jorjanion/WristKey/releases/latest)** page:
+* **[Download latest Windows installer (.exe)](https://github.com/jorjanion/WristKey/releases/latest)**
 
 Run the `.exe` installer. It includes language selection during setup (English, Spanish, French, Portuguese, German, Italian, Chinese, Korean, Japanese) and allows switching languages at any time directly within the application.
 
@@ -84,7 +84,7 @@ When running the installer for the first time on Windows 11 or 10, Microsoft Def
 </div>
 
 #### Why does this happen?
-1. **Cloud Telemetry Reputation:** SmartScreen is Microsoft's telemetry-based reputation system. Each newly compiled release (`v0.5.2`, etc.) produces a fresh binary with a unique cryptographic hash that hasn't accumulated tens of thousands of downloads in Microsoft's telemetry database yet.
+1. **Cloud Telemetry Reputation:** SmartScreen is Microsoft's telemetry-based reputation system. Each newly compiled release produces a fresh binary with a unique cryptographic hash that hasn't accumulated tens of thousands of downloads in Microsoft's telemetry database yet.
 2. **Cost of EV Code Signing Certificates:** To suppress warnings on newly compiled desktop apps, Microsoft requires developers to buy an *Extended Validation (EV) Code Signing Certificate*, which costs **$300 to $500 per year** through enterprise certificate authorities (DigiCert, Sectigo). For independent, community-driven open-source projects, this cost is prohibitive.
 3. **100% Verifiable Security & Privacy:**
    - WristKey is **100% Open Source**.
@@ -106,8 +106,8 @@ When running the installer for the first time on Windows 11 or 10, Microsoft Def
    Parses Apple Continuity frames (`type 0x10 Nearby Info`). If you take off the watch or lock it, watchOS asserts the lock flag; WristKey denies access until re-authenticated on wrist.
 3. **DPAPI Credential Encryption:**
    Login credentials used for automatic unlock are stored using Windows DPAPI (`CryptProtectData`), encrypted with your user account master key. Plaintext passwords are not stored on disk.
-4. **Named Pipe IPC:**
-   Authentication between the daemon and the Windows Credential Provider communicates over a restricted local Named Pipe (`\\.\pipe\WristKeyUnlockPipe`).
+4. **Named Pipe IPC & Security Model:**
+   The upcoming Credential Provider communicates over a local-only Named Pipe (`\\.\pipe\WristKeyUnlockPipe`) restricted to `SYSTEM` and the current user, disabled by default until Credential Provider V2 ships. See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting policy.
 
 ```
 Apple Watch (BLE Advertisement)
