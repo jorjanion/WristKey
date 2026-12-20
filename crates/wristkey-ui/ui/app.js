@@ -536,6 +536,8 @@ function initIrkControls() {
                 }
             } catch (err) {
                 const isAdmin = await invoke("is_running_as_admin").catch(() => false);
+                const errText = String(err || "");
+                const isAccessDenied = errText.toLowerCase().includes("access denied");
                 if (feedback) {
                     if (!isAdmin) {
                         feedback.innerHTML = `<span style="color: var(--warning);">${t("step1.irk_admin_needed")}</span> `;
@@ -549,6 +551,8 @@ function initIrkControls() {
                             invoke("relaunch_as_admin").catch(() => {});
                         });
                         feedback.appendChild(btnAdmin);
+                    } else if (isAccessDenied) {
+                        feedback.innerHTML = `<span style="color: var(--warning);">${t("step1.irk_system_needed")}</span>`;
                     } else {
                         feedback.innerHTML = `<span style="color: var(--danger);">${err}</span>`;
                     }
