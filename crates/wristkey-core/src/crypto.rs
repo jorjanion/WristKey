@@ -1,6 +1,7 @@
 use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use thiserror::Error;
+use zeroize::Zeroize;
 
 #[derive(Error, Debug)]
 pub enum CryptoError {
@@ -96,6 +97,12 @@ impl IrkResolver {
     }
 }
 
+impl Drop for IrkResolver {
+    fn drop(&mut self) {
+        self.irk_bytes.zeroize();
+    }
+}
+
 /// Helper to format a 48-bit MAC address into a standard hex string (XX:XX:XX:XX:XX:XX).
 pub fn format_mac(mac: u64) -> String {
     format!(
@@ -122,7 +129,7 @@ mod tests {
             0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39, 0x7d, 0x9b,
         ];
         let prand: [u8; 3] = [0x70, 0x81, 0x94];
-        let expected_hash: [u8; 3] = [0x0d, 0xfb, aa_to_u8()];
+        let expected_hash: [u8; 3] = [0x0d, 0xfb, 0xaa];
 
         let resolver = IrkResolver::new(&irk);
         let computed = resolver.compute_ah(&prand);
@@ -141,10 +148,6 @@ mod tests {
 
         // Tampered MAC must fail
         assert!(!resolver.matches_rpa(mac ^ 1));
-    }
-
-    fn aa_to_u8() -> u8 {
-        0xaa
     }
 
     #[test]

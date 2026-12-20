@@ -1,8 +1,10 @@
 use log::{debug, error, info};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Error, Debug)]
 pub enum DpapiError {
@@ -21,18 +23,34 @@ pub enum DpapiError {
 }
 
 /// User credentials required by Windows Winlogon/LogonUI to unlock the session.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+///
+/// Secrets are automatically zeroized on drop and redacted from `Debug` output.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct UserCredentials {
     /// Windows domain or computer name (use "." for local accounts).
     pub domain: String,
     /// Windows user account name.
     pub username: String,
-    /// Account password or PIN.
+    /// Account password.
     pub password: String,
 }
 
+impl fmt::Debug for UserCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserCredentials")
+            .field("domain", &self.domain)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
 impl UserCredentials {
-    pub fn new(domain: impl Into<String>, username: impl Into<String>, password: impl Into<String>) -> Self {
+    pub fn new(
+        domain: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
         Self {
             domain: domain.into(),
             username: username.into(),
@@ -77,12 +95,13 @@ pub fn protect_data(plaintext: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>,
         };
 
         if ok.is_ok() {
-            let slice = unsafe {
-                std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize)
-            };
+            let slice =
+                unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
             let result = slice.to_vec();
             unsafe {
-                let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(out_blob.pbData as _)));
+                let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(
+                    out_blob.pbData as _,
+                )));
             }
             Ok(result)
         } else {
@@ -94,6 +113,7 @@ pub fn protect_data(plaintext: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>,
 
     #[cfg(not(windows))]
     {
+        let _ = (plaintext, entropy);
         Err(DpapiError::UnsupportedPlatform)
     }
 }
@@ -132,11 +152,15 @@ pub fn unprotect_data(ciphertext: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u
 
         if ok.is_ok() {
             let slice = unsafe {
-                std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize)
+                std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize)
             };
             let result = slice.to_vec();
+            // Zeroize the DPAPI plaintext allocation before freeing it
+            slice.zeroize();
             unsafe {
-                let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(out_blob.pbData as _)));
+                let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(
+                    out_blob.pbData as _,
+                )));
             }
             Ok(result)
         } else {
@@ -148,6 +172,7 @@ pub fn unprotect_data(ciphertext: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u
 
     #[cfg(not(windows))]
     {
+        let _ = (ciphertext, entropy);
         Err(DpapiError::UnsupportedPlatform)
     }
 }
@@ -187,9 +212,11 @@ impl CredentialVault {
 
     /// Saves user credentials securely using DPAPI.
     pub fn save(&self, creds: &UserCredentials) -> Result<(), DpapiError> {
-        let json_bytes = serde_json::to_vec(creds)?;
+        let mut json_bytes = serde_json::to_vec(creds)?;
         let entropy = b"WristKey-Session-Entropy-v1";
-        let encrypted = protect_data(&json_bytes, Some(entropy))?;
+        let encrypted_res = protect_data(&json_bytes, Some(entropy));
+        json_bytes.zeroize();
+        let encrypted = encrypted_res?;
 
         if let Some(parent) = self.vault_path.parent() {
             fs::create_dir_all(parent)?;
@@ -208,10 +235,15 @@ impl CredentialVault {
 
         let encrypted = fs::read(&self.vault_path)?;
         let entropy = b"WristKey-Session-Entropy-v1";
-        let decrypted = unprotect_data(&encrypted, Some(entropy))?;
-        let creds: UserCredentials = serde_json::from_slice(&decrypted)?;
+        let mut decrypted = unprotect_data(&encrypted, Some(entropy))?;
+        let creds_res: Result<UserCredentials, _> = serde_json::from_slice(&decrypted);
+        decrypted.zeroize();
+        let creds = creds_res?;
 
-        debug!("Successfully decrypted credentials for user: {}\\{}", creds.domain, creds.username);
+        debug!(
+            "Successfully decrypted credentials for user: {}\\{}",
+            creds.domain, creds.username
+        );
         Ok(creds)
     }
 
@@ -220,6 +252,76 @@ impl CredentialVault {
         if self.exists() {
             fs::remove_file(&self.vault_path)?;
             info!("Cleared credential vault: {:?}", self.vault_path);
+        }
+        Ok(())
+    }
+}
+
+/// DPAPI-encrypted storage for the target Apple Watch Identity Resolving Key (IRK).
+///
+/// Storing the IRK encrypted prevents plaintext leakage of the user's BLE tracking key
+/// in `settings.json` or WebView `localStorage`.
+pub struct IrkVault {
+    vault_path: PathBuf,
+}
+
+impl Default for IrkVault {
+    fn default() -> Self {
+        Self::new_default()
+    }
+}
+
+impl IrkVault {
+    /// Uses `%APPDATA%\WristKey\irk.vault` path.
+    pub fn new_default() -> Self {
+        let app_data = std::env::var("APPDATA")
+            .or_else(|_| std::env::var("LOCALAPPDATA"))
+            .unwrap_or_else(|_| ".".to_string());
+        let path = PathBuf::from(app_data).join("WristKey").join("irk.vault");
+        Self { vault_path: path }
+    }
+
+    pub fn with_path(path: PathBuf) -> Self {
+        Self { vault_path: path }
+    }
+
+    pub fn exists(&self) -> bool {
+        self.vault_path.exists()
+    }
+
+    pub fn save(&self, irk_hex: &str) -> Result<(), DpapiError> {
+        let mut raw = irk_hex.trim().as_bytes().to_vec();
+        let entropy = b"WristKey-IRK-Entropy-v1";
+        let encrypted_res = protect_data(&raw, Some(entropy));
+        raw.zeroize();
+        let encrypted = encrypted_res?;
+
+        if let Some(parent) = self.vault_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        fs::write(&self.vault_path, encrypted)?;
+        info!("Saved DPAPI-encrypted IRK to vault.");
+        Ok(())
+    }
+
+    pub fn load(&self) -> Result<String, DpapiError> {
+        if !self.exists() {
+            return Err(DpapiError::NotFound);
+        }
+
+        let encrypted = fs::read(&self.vault_path)?;
+        let entropy = b"WristKey-IRK-Entropy-v1";
+        let mut decrypted = unprotect_data(&encrypted, Some(entropy))?;
+        let hex = String::from_utf8_lossy(&decrypted).trim().to_string();
+        decrypted.zeroize();
+        Ok(hex)
+    }
+
+    pub fn clear(&self) -> Result<(), DpapiError> {
+        if self.exists() {
+            fs::remove_file(&self.vault_path)?;
+            info!("Cleared encrypted IRK vault.");
         }
         Ok(())
     }
@@ -236,6 +338,7 @@ pub struct SystemUserInfo {
 pub struct WindowsLogonResult {
     pub success: bool,
     pub error_code: u32,
+    pub error_key: Option<String>,
     pub message: String,
     pub detected_user: String,
     pub suggested_domain: Option<String>,
@@ -251,7 +354,10 @@ pub fn get_msa_account_email() -> Option<String> {
         use windows::Win32::System::Registry::*;
 
         const MSA_KEY_PATH: &str = "Software\\Microsoft\\IdentityCRL\\UserExtendedProperties";
-        let subkey_w: Vec<u16> = MSA_KEY_PATH.encode_utf16().chain(std::iter::once(0)).collect();
+        let subkey_w: Vec<u16> = MSA_KEY_PATH
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
 
         let mut h_key = HKEY::default();
         let open_res = unsafe {
@@ -304,12 +410,6 @@ pub fn get_system_user_info() -> SystemUserInfo {
         username,
         msa_email,
     }
-}
-
-/// Legacy helper for domain and username tuple.
-pub fn get_system_username_info() -> (String, String) {
-    let info = get_system_user_info();
-    (info.domain, info.username)
 }
 
 /// Tests whether the provided credentials can log into Windows via native Win32 LogonUserW,
@@ -399,14 +499,18 @@ pub fn validate_windows_logon(domain: &str, user: &str, pass: &str) -> WindowsLo
         match last_res {
             Ok(_) => {
                 let success_msg = if working_domain == "MicrosoftAccount" {
-                    format!("Autenticación correcta en Windows para cuenta Microsoft '{}'. Desbloqueo verificado.", working_user)
+                    format!(
+                        "Windows logon verified for Microsoft account '{}'.",
+                        working_user
+                    )
                 } else {
-                    format!("Autenticación correcta en Windows para '{}'. Desbloqueo verificado.", working_user)
+                    format!("Windows logon verified for '{}'.", working_user)
                 };
 
                 WindowsLogonResult {
                     success: true,
                     error_code: 0,
+                    error_key: None,
                     message: success_msg,
                     detected_user,
                     suggested_domain: Some(working_domain),
@@ -415,26 +519,39 @@ pub fn validate_windows_logon(domain: &str, user: &str, pass: &str) -> WindowsLo
             }
             Err(e) => {
                 let code = (e.code().0 as u32) & 0xFFFF;
-                let explanation = match code {
+                let (error_key, explanation) = match code {
                     1326 => {
                         if is_likely_pin {
-                            "Error 1326: Has introducido un PIN. El PIN de Windows Hello (4-6 dígitos) es exclusivo de Windows Hello y no es una contraseña. Para el desbloqueo automático debes introducir la contraseña real de tu cuenta."
+                            (
+                                "logon_err_pin",
+                                "Error 1326: You entered a numeric PIN. Windows Hello PINs cannot be used here; please enter your actual Windows account password.",
+                            )
                         } else if sys_info.msa_email.is_some() {
-                            "Error 1326: Usuario o contraseña incorrectos. Tu equipo tiene vinculada una cuenta Microsoft. Asegúrate de seleccionar 'Cuenta Microsoft' o introducir la contraseña real de tu correo Microsoft (no el PIN de Windows Hello)."
+                            (
+                                "logon_err_msa",
+                                "Error 1326: Invalid username or password. This PC is linked to a Microsoft Account; select it and enter your Microsoft account password (not your Hello PIN).",
+                            )
                         } else {
-                            "Error 1326: Usuario o contraseña incorrectos. Verifica que el nombre de usuario coincide con tu cuenta de Windows y que has introducido tu contraseña real (no el PIN)."
+                            (
+                                "logon_err_bad_creds",
+                                "Error 1326: Invalid username or password. Verify your Windows username and actual account password (not your Hello PIN).",
+                            )
                         }
                     }
-                    1327 => "Error 1327: Restricción de cuenta (contraseña en blanco o restricción de horario).",
-                    1330 => "Error 1330: La contraseña de la cuenta ha caducado.",
-                    1331 => "Error 1331: La cuenta de usuario está deshabilitada.",
-                    1909 => "Error 1909: La cuenta de usuario está bloqueada.",
-                    _ => "Error al autenticar con Windows.",
+                    1327 => (
+                        "logon_err_restriction",
+                        "Error 1327: Account restriction (blank password or logon hours restriction).",
+                    ),
+                    1330 => ("logon_err_expired", "Error 1330: The account password has expired."),
+                    1331 => ("logon_err_disabled", "Error 1331: The user account is disabled."),
+                    1909 => ("logon_err_locked_out", "Error 1909: The user account is locked out."),
+                    _ => ("logon_err_generic", "Windows authentication failed."),
                 };
                 WindowsLogonResult {
                     success: false,
                     error_code: code,
-                    message: format!("{} (Código Windows {})", explanation, code),
+                    error_key: Some(error_key.to_string()),
+                    message: format!("{} (Windows code {})", explanation, code),
                     detected_user,
                     suggested_domain: None,
                     suggested_username: None,
@@ -449,7 +566,8 @@ pub fn validate_windows_logon(domain: &str, user: &str, pass: &str) -> WindowsLo
         WindowsLogonResult {
             success: true,
             error_code: 0,
-            message: "Simulación no-Windows".to_string(),
+            error_key: None,
+            message: "Simulated non-Windows logon".to_string(),
             detected_user,
             suggested_domain: None,
             suggested_username: None,
@@ -460,6 +578,14 @@ pub fn validate_windows_logon(domain: &str, user: &str, pass: &str) -> WindowsLo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_user_credentials_debug_redacts_password() {
+        let creds = UserCredentials::new(".", "Jorge", "SuperSecretPassword!");
+        let dbg = format!("{:?}", creds);
+        assert!(!dbg.contains("SuperSecretPassword!"));
+        assert!(dbg.contains("[REDACTED]"));
+    }
 
     #[test]
     #[cfg(windows)]
@@ -477,7 +603,8 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn test_credential_vault_roundtrip() {
-        let temp_dir = std::env::temp_dir().join(format!("wristkey_test_vault_{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("wristkey_test_vault_{}", std::process::id()));
         let vault_file = temp_dir.join("test.vault");
         let vault = CredentialVault::with_path(vault_file.clone());
 
@@ -496,10 +623,33 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn test_irk_vault_roundtrip() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("wristkey_test_irk_{}", std::process::id()));
+        let vault_file = temp_dir.join("irk.vault");
+        let vault = IrkVault::with_path(vault_file);
+
+        let irk = "ec0234a357c8ad05341010a60a397d9b";
+        vault.save(irk).expect("Save IRK");
+        assert!(vault.exists());
+        assert_eq!(vault.load().expect("Load IRK"), irk);
+
+        vault.clear().expect("Clear IRK");
+        assert!(!vault.exists());
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn test_validate_windows_logon_with_invalid_password_returns_error_1326() {
-        let (domain, user) = get_system_username_info();
-        if !user.is_empty() {
-            let res = validate_windows_logon(&domain, &user, "WrongPasswordDefinitelyInvalid123456!");
+        let info = get_system_user_info();
+        if !info.username.is_empty() {
+            let res = validate_windows_logon(
+                &info.domain,
+                &info.username,
+                "WrongPasswordDefinitelyInvalid123456!",
+            );
             assert!(!res.success);
             assert_eq!(res.error_code, 1326);
         }

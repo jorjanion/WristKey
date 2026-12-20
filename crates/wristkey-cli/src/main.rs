@@ -172,11 +172,8 @@ fn run_setup_credentials() -> Result<(), Box<dyn std::error::Error>> {
         user_input.trim().to_string()
     };
 
-    print!("Password or PIN: ");
-    stdout().flush()?;
-    let mut password_input = String::new();
-    std::io::stdin().read_line(&mut password_input)?;
-    let password = password_input.trim().to_string();
+    let password = rpassword::prompt_password("Windows Account Password (hidden): ")?;
+    let password = password.trim().to_string();
 
     if password.is_empty() {
         println!("{}", "Password cannot be empty.".red().bold());

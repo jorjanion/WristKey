@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use wristkey_core::continuity::{TYPE_FIND_MY, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO, TYPE_PROXIMITY_PAIRING};
 use wristkey_core::crypto::{format_mac, IrkResolver};
-use wristkey_core::dpapi::{CredentialVault, UserCredentials};
+use wristkey_core::dpapi::{CredentialVault, IrkVault, UserCredentials};
 #[cfg(feature = "credprov-ipc")]
 use wristkey_core::ipc::{IpcServer, IpcWatchStatus};
 use wristkey_core::lock::{is_workstation_locked, lock_workstation};
@@ -128,19 +128,52 @@ fn get_settings_path() -> Option<PathBuf> {
 }
 
 fn load_settings() -> EngineSettings {
-    if let Some(path) = get_settings_path() {
-        if let Ok(data) = std::fs::read_to_string(path) {
-            if let Ok(s) = serde_json::from_str::<EngineSettings>(&data) {
-                return s;
-            }
+    let mut settings = if let Some(path) = get_settings_path() {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|data| serde_json::from_str::<EngineSettings>(&data).ok())
+            .unwrap_or_default()
+    } else {
+        EngineSettings::default()
+    };
+
+    let irk_vault = IrkVault::new_default();
+    if let Ok(vault_irk) = irk_vault.load() {
+        if !vault_irk.is_empty() {
+            settings.target_irk_hex = Some(vault_irk);
+        }
+    } else if let Some(ref legacy_irk) = settings.target_irk_hex {
+        // Migrate legacy plaintext IRK out of settings.json into DPAPI-encrypted irk.vault
+        let trimmed = legacy_irk.trim();
+        if !trimmed.is_empty() && irk_vault.save(trimmed).is_ok() {
+            save_settings(&settings);
         }
     }
-    EngineSettings::default()
+
+    settings
 }
 
 fn save_settings(settings: &EngineSettings) {
+    let irk_vault = IrkVault::new_default();
+    match settings
+        .target_irk_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(irk) => {
+            let _ = irk_vault.save(irk);
+        }
+        None => {
+            let _ = irk_vault.clear();
+        }
+    }
+
     if let Some(path) = get_settings_path() {
-        if let Ok(data) = serde_json::to_string_pretty(settings) {
+        // Never persist target_irk_hex in plaintext inside settings.json
+        let mut sanitized = settings.clone();
+        sanitized.target_irk_hex = None;
+        if let Ok(data) = serde_json::to_string_pretty(&sanitized) {
             let _ = std::fs::write(path, data);
         }
     }
@@ -567,8 +600,8 @@ fn test_vault() -> Result<VaultStatusDto, String> {
     let vault = CredentialVault::new_default();
     let creds = vault.load().map_err(|e| e.to_string())?;
     Ok(VaultStatusDto {
-        domain: creds.domain,
-        username: creds.username,
+        domain: creds.domain.clone(),
+        username: creds.username.clone(),
         password_len: creds.password.len(),
     })
 }
