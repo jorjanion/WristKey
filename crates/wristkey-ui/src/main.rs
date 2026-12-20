@@ -13,7 +13,8 @@ use std::time::Instant;
 use wristkey_core::continuity::{TYPE_FIND_MY, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO, TYPE_PROXIMITY_PAIRING};
 use wristkey_core::crypto::{format_mac, IrkResolver};
 use wristkey_core::dpapi::{CredentialVault, UserCredentials};
-use wristkey_core::ipc::IpcServer;
+#[cfg(feature = "credprov-ipc")]
+use wristkey_core::ipc::{IpcServer, IpcWatchStatus};
 use wristkey_core::lock::{is_workstation_locked, lock_workstation};
 use wristkey_core::registry::{hex_encode, read_paired_bluetooth_keys, PairedBluetoothKey};
 use wristkey_core::sas::LockScreenController;
@@ -1228,14 +1229,29 @@ fn start_native_proximity_engine() {
     });
 }
 
+#[cfg(feature = "credprov-ipc")]
 fn start_ipc_server() {
     let ipc = IpcServer::new();
     let _ = ipc.start(|| {
         let settings = if let Ok(s) = ENGINE_SETTINGS.lock() {
             s.clone()
         } else {
-            return (false, None, false, false);
+            return IpcWatchStatus::default();
         };
+
+        let irk_verified = IRK_RESOLVER
+            .lock()
+            .ok()
+            .map(|r| r.is_some())
+            .unwrap_or(false);
+
+        if !settings.auto_unlock_enabled || !irk_verified {
+            return IpcWatchStatus {
+                irk_verified,
+                auto_unlock_enabled: settings.auto_unlock_enabled,
+                ..IpcWatchStatus::default()
+            };
+        }
 
         let reading = get_live_proximity(settings.tracked_mac.clone());
         let is_ready = !reading.is_lost
@@ -1243,12 +1259,14 @@ fn start_ipc_server() {
             && reading.rssi >= settings.unlock_threshold_dbm as f32
             && (!settings.require_on_wrist || (reading.on_wrist && reading.is_unlocked));
 
-        (
+        IpcWatchStatus {
             is_ready,
-            Some(reading.rssi as f64),
-            reading.on_wrist,
-            !reading.is_unlocked,
-        )
+            smoothed_rssi: Some(reading.rssi as f64),
+            is_on_wrist: reading.on_wrist,
+            is_locked: !reading.is_unlocked,
+            irk_verified,
+            auto_unlock_enabled: settings.auto_unlock_enabled,
+        }
     });
 }
 
@@ -1306,6 +1324,7 @@ fn main() {
     sync_autostart_path_if_enabled();
     start_background_scanner();
     start_native_proximity_engine();
+    #[cfg(feature = "credprov-ipc")]
     start_ipc_server();
 
     tauri::Builder::default()

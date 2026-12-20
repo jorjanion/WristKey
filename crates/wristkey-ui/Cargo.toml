@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "Windows 11 Fluent Design Setup Wizard and Proximity Calibrator for WristKey"
 
+[features]
+default = []
+credprov-ipc = []
+
 [dependencies]
 wristkey-core = { path = "../wristkey-core" }
 tauri = { version = "2", features = ["tray-icon"] }

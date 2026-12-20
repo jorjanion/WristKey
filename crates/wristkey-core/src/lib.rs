@@ -17,7 +17,10 @@ pub use dpapi::{
     unprotect_data, validate_windows_logon, CredentialVault, DpapiError, SystemUserInfo,
     UserCredentials, WindowsLogonResult,
 };
-pub use ipc::{send_ipc_request, IpcError, IpcRequest, IpcResponse, IpcServer, WRISTKEY_PIPE_NAME};
+pub use ipc::{
+    send_ipc_request, IpcError, IpcRequest, IpcResponse, IpcServer, IpcWatchStatus,
+    WRISTKEY_PIPE_NAME,
+};
 pub use lock::{lock_workstation, LockError};
 pub use registry::{is_elevated, read_paired_bluetooth_keys, PairedBluetoothKey, RegistryError};
 pub use rssi::{ProximityState, RssiTracker};

@@ -5,8 +5,9 @@ use std::thread::sleep;
 use std::time::Duration;
 use wristkey_core::{
     format_mac, is_elevated, lock_workstation, read_paired_bluetooth_keys, BleScanner,
-    CredentialVault, IpcServer, IrkResolver, LockScreenController, ProximityState, RssiTracker,
-    UserCredentials, WatchPresenceManager, WatchSecurityStatus, WristKeyConfig, WristKeyEngine,
+    CredentialVault, IpcServer, IpcWatchStatus, IrkResolver, LockScreenController, ProximityState,
+    RssiTracker, UserCredentials, WatchPresenceManager, WatchSecurityStatus, WristKeyConfig,
+    WristKeyEngine,
 };
 
 #[derive(Parser, Debug)]
@@ -384,27 +385,29 @@ fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     let engine = std::sync::Arc::new(std::sync::Mutex::new(WristKeyEngine::new(config)?));
 
-    // Start Named Pipe IPC Server for Credential Provider
-    let engine_ipc = engine.clone();
-    let ipc_server = IpcServer::new();
-    ipc_server.start(move || {
-        let eng = engine_ipc.lock().unwrap();
-        if let Some(ref mgr) = eng.presence_manager {
-            (
-                mgr.can_unlock(),
-                mgr.rssi_tracker.smoothed_rssi,
-                mgr.last_frame.as_ref().map(|f| f.is_on_wrist).unwrap_or(false),
-                mgr.last_frame.as_ref().map(|f| f.is_locked).unwrap_or(false),
-            )
-        } else {
-            (
-                eng.rssi_tracker.should_unlock(),
-                eng.rssi_tracker.smoothed_rssi,
-                false,
-                false,
-            )
-        }
-    })?;
+    // Start Named Pipe IPC Server only when auto-unlock is explicitly enabled with an IRK
+    let _ipc_server = if args.auto_unlock && args.irk.is_some() {
+        let engine_ipc = engine.clone();
+        let ipc_server = IpcServer::new();
+        ipc_server.start(move || {
+            let eng = engine_ipc.lock().unwrap();
+            if let Some(ref mgr) = eng.presence_manager {
+                IpcWatchStatus {
+                    is_ready: mgr.can_unlock(),
+                    smoothed_rssi: mgr.rssi_tracker.smoothed_rssi,
+                    is_on_wrist: mgr.last_frame.as_ref().map(|f| f.is_on_wrist).unwrap_or(false),
+                    is_locked: mgr.last_frame.as_ref().map(|f| f.is_locked).unwrap_or(false),
+                    irk_verified: true,
+                    auto_unlock_enabled: eng.config.auto_unlock_enabled,
+                }
+            } else {
+                IpcWatchStatus::default()
+            }
+        })?;
+        Some(ipc_server)
+    } else {
+        None
+    };
 
     let mut scanner = BleScanner::new();
     let rx = scanner.start()?;
