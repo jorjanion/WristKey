@@ -22,13 +22,18 @@ pub const TYPE_FIND_MY: u8 = 0x12;
 pub const ACTION_UNKNOWN: u8 = 0x00;
 pub const ACTION_ACTIVITY_DISABLED: u8 = 0x01;
 pub const ACTION_IDLE: u8 = 0x03;
+pub const ACTION_AUDIO_PLAYING_BACKGROUND: u8 = 0x04;
 pub const ACTION_AUDIO_PLAYING_LOCKED: u8 = 0x05;
+pub const ACTION_SCREEN_ON_IDLE: u8 = 0x06;
 pub const ACTION_SCREEN_ON: u8 = 0x07;
+pub const ACTION_SCREEN_ON_ACTIVE: u8 = 0x08;
 pub const ACTION_SCREEN_ON_VIDEO: u8 = 0x09;
 pub const ACTION_WATCH_ON_WRIST_UNLOCKED: u8 = 0x0A;
 pub const ACTION_RECENT_INTERACTION: u8 = 0x0B;
+pub const ACTION_DRIVING_ALT: u8 = 0x0C;
 pub const ACTION_DRIVING: u8 = 0x0D;
 pub const ACTION_CALL_ACTIVE: u8 = 0x0E;
+pub const ACTION_ACTIVE_SESSION: u8 = 0x0F;
 
 /// Decoded representation of an Apple Continuity advertisement payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,19 +155,23 @@ impl AppleContinuityFrame {
             let action_code = byte2 & 0x0F;
 
             let action_name = match action_code {
-                ACTION_UNKNOWN => "Unknown",
-                ACTION_ACTIVITY_DISABLED => "Activity Reporting Disabled",
-                ACTION_IDLE => "Idle User (Screen Off)",
-                ACTION_AUDIO_PLAYING_LOCKED => "Audio Playing (Screen Locked)",
-                ACTION_SCREEN_ON => "Active User (Screen On)",
-                ACTION_SCREEN_ON_VIDEO => "Video Playing (Screen On)",
-                ACTION_WATCH_ON_WRIST_UNLOCKED => "Watch On Wrist & Unlocked",
-                ACTION_RECENT_INTERACTION => "Recent User Interaction",
-                ACTION_DRIVING => "Driving Vehicle",
-                ACTION_CALL_ACTIVE => "Phone / FaceTime Call",
-                _ => "Other Action",
-            }
-            .to_string();
+                ACTION_UNKNOWN => "Unknown".to_string(),
+                ACTION_ACTIVITY_DISABLED => "Activity Reporting Disabled".to_string(),
+                ACTION_IDLE => "Idle User (Screen Off)".to_string(),
+                ACTION_AUDIO_PLAYING_BACKGROUND => "Audio Playing (Background)".to_string(),
+                ACTION_AUDIO_PLAYING_LOCKED => "Audio Playing (Screen Locked)".to_string(),
+                ACTION_SCREEN_ON_IDLE => "Screen On (Idle)".to_string(),
+                ACTION_SCREEN_ON => "Active User (Screen On)".to_string(),
+                ACTION_SCREEN_ON_ACTIVE => "Screen On (Active)".to_string(),
+                ACTION_SCREEN_ON_VIDEO => "Video Playing (Screen On)".to_string(),
+                ACTION_WATCH_ON_WRIST_UNLOCKED => "Watch On Wrist & Unlocked".to_string(),
+                ACTION_RECENT_INTERACTION => "Recent User Interaction".to_string(),
+                ACTION_DRIVING_ALT => "Driving / Navigation".to_string(),
+                ACTION_DRIVING => "Driving Vehicle".to_string(),
+                ACTION_CALL_ACTIVE => "Phone / FaceTime Call".to_string(),
+                ACTION_ACTIVE_SESSION => "Active Session".to_string(),
+                code => format!("Action 0x{:02X}", code),
+            };
 
             // Default flags if status byte not present
             let mut is_locked = false;
@@ -185,8 +194,10 @@ impl AppleContinuityFrame {
                 // Bit 5 (0x20): Display / Device Locked
                 is_locked = (status_flags & 0x20) != 0;
 
-                // Bit 6 (0x40) and Bit 7 (0x80): Auto Unlock capability
-                auto_unlock = (status_flags & 0xC0) != 0;
+                // Bit 6 (0x40) without Bit 7 (0x80): Watch Auto Unlock capability flag.
+                // Note: iPhones, iPads, and Macs routinely set Bit 7 (0x80, e.g. 0x98/0x9C/0xD8),
+                // so treating 0x80 as a watch capability causes false Apple Watch positives.
+                auto_unlock = (status_flags & 0x40) != 0 && (status_flags & 0x80) == 0;
             }
 
             // Extract authentication tag if present (payload[2..])
@@ -211,9 +222,11 @@ impl AppleContinuityFrame {
                 None
             };
 
-            let is_watch = action_code == ACTION_WATCH_ON_WRIST_UNLOCKED
-                || auto_unlock
-                || device_class == Some(5);
+            let known_non_watch_class = matches!(device_class, Some(c) if c != 5);
+            let is_watch = !known_non_watch_class
+                && (action_code == ACTION_WATCH_ON_WRIST_UNLOCKED
+                    || auto_unlock
+                    || device_class == Some(5));
 
             // An Apple Watch is ONLY on wrist and unlocked if:
             // 1. Action Code is 0x0A (ACTION_WATCH_ON_WRIST_UNLOCKED), OR
@@ -300,6 +313,9 @@ impl AppleContinuityFrame {
         match self.message_type {
             TYPE_MAGIC_SWITCH => true,
             TYPE_NEARBY_INFO => {
+                if matches!(self.device_class, Some(c) if c != 5) {
+                    return false;
+                }
                 self.action_code == Some(ACTION_WATCH_ON_WRIST_UNLOCKED)
                     || self.auto_unlock_capable
                     || self.device_class == Some(5)
@@ -571,5 +587,30 @@ mod tests {
         // Magic Switch on wrist (0x3F) -> NOT explicitly off-wrist
         let magic_on = AppleContinuityFrame::parse(&[0x0B, 0x03, 0xC4, 0xB5, 0x3F]).unwrap();
         assert!(!magic_on.is_explicitly_off_wrist());
+    }
+
+    #[test]
+    fn test_iphone_with_bit7_status_flags_not_misclassified_as_watch() {
+        // Common iPhone/iPad/Mac Nearby Info frames with status bit 0x80 (e.g. 0x98, 0xD8) and action 0x0B
+        let iphone_98 = AppleContinuityFrame::parse(&[0x10, 0x05, 0x3B, 0x98, 0x11, 0x22, 0x33]).unwrap();
+        assert!(!iphone_98.is_confirmed_apple_watch());
+        assert!(!iphone_98.is_on_wrist);
+        assert!(iphone_98.is_nearby_info_candidate());
+
+        let mac_d8 = AppleContinuityFrame::parse(&[0x10, 0x05, 0x1B, 0xD8, 0xAA, 0xBB, 0xCC]).unwrap();
+        assert!(!mac_d8.is_confirmed_apple_watch());
+        assert!(!mac_d8.is_on_wrist);
+        assert!(mac_d8.is_nearby_info_candidate());
+
+        // Non-watch device class (e.g. 0x10 >> 3 == 2) must never be confirmed as Apple Watch
+        let non_watch_class = AppleContinuityFrame::parse(&[0x10, 0x07, 0x3B, 0x44, 0x11, 0x22, 0x33, 0x44, 0x10]).unwrap();
+        assert!(!non_watch_class.is_confirmed_apple_watch());
+        assert!(!non_watch_class.is_on_wrist);
+
+        // Decoded action codes instead of generic "Other Action"
+        let audio_bg = AppleContinuityFrame::parse(&[0x10, 0x05, 0x14, 0x04, 0x11, 0x22, 0x33]).unwrap();
+        assert_eq!(audio_bg.action_name.as_deref(), Some("Audio Playing (Background)"));
+        let unknown_code = AppleContinuityFrame::parse(&[0x10, 0x05, 0x12, 0x04, 0x11, 0x22, 0x33]).unwrap();
+        assert_eq!(unknown_code.action_name.as_deref(), Some("Action 0x02"));
     }
 }
