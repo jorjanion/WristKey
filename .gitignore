@@ -16,7 +16,7 @@ desktop.ini
 *.local
 credentials.json
 
-# Node
+# Node & Tauri generated schemas
 node_modules/
-package-lock.json
+crates/wristkey-ui/gen/schemas/
 

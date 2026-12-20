@@ -262,7 +262,7 @@ fn run_list_keys() -> Result<(), Box<dyn std::error::Error>> {
                     "\nTip: To dump paired IRKs from Windows Registry directly, run this command from an elevated (Administrator) terminal: \n  {}",
                     "wristkey-cli --list-keys".cyan().bold()
                 );
-                println!("Alternatively, you can provide your IRK manually via the --irk <HEX> flag or in config/wristkey.default.toml.");
+                println!("Alternatively, you can provide your IRK manually via the --irk <HEX> flag.");
             }
         }
     }

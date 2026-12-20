@@ -33,7 +33,7 @@ jobs:
         shell: cmd
         run: |
           cd crates\wristkey-ui
-          npm install
+          npm ci
 
       - name: Build Production Tauri App and NSIS Installer
         shell: cmd
