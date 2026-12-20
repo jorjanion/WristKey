@@ -35,8 +35,10 @@ const TRANSLATIONS = {
         "step1.badge_your_watch": "⭐ YOUR APPLE WATCH",
         "step1.badge_irk_verified": "🔐 IRK VERIFIED",
         "step1.detected_on_wrist": "Detected on wrist",
+        "step1.detected_irk_ble": "IRK verified (BLE signal active)",
+        "step1.irk_waiting": "Waiting for your IRK-verified Apple Watch... Other nearby Apple devices below are ignored.",
         "step1.status_idle_off_wrist": "Watch idle / locked / off wrist",
-        "step1.status_candidate": "Apple candidate",
+        "step1.status_candidate": "Apple Nearby Info",
         "step1.irk_summary": "Advanced: Exact watch identification with IRK (Recommended in offices)",
         "step1.irk_desc": "If multiple Apple Watches are nearby or your watch is not confirmed automatically, bind its 32-character Identity Resolving Key (IRK) so WristKey tracks only your watch across MAC rotations.",
         "step1.irk_ph": "32-char hex IRK (e.g. ec0234a3...)",
@@ -53,12 +55,13 @@ const TRANSLATIONS = {
 
         // Device Labels
         "dev.irk_on_wrist": "Apple Watch (IRK verified · On wrist)",
+        "dev.irk_connected": "Apple Watch (IRK verified)",
         "dev.irk_idle": "Apple Watch (IRK verified · Idle / Locked)",
         "dev.watch_on_wrist": "Apple Watch (On wrist & unlocked)",
         "dev.watch_off_wrist": "Apple Watch (Locked / Off wrist / Charging)",
         "dev.watch_idle": "Apple Watch (Idle / Screen off)",
         "dev.watch_lost": "Apple Watch (No signal / Out of range)",
-        "dev.candidate": "Apple Device (Apple Watch candidate)",
+        "dev.candidate": "Apple Device (Unidentified BLE)",
 
         // Step 2: Calibrate
         "step2.header": "Live Proximity Calibration",
@@ -191,8 +194,10 @@ const TRANSLATIONS = {
         "step1.badge_your_watch": "⭐ TU APPLE WATCH",
         "step1.badge_irk_verified": "🔐 IRK VERIFICADO",
         "step1.detected_on_wrist": "Detectado en muñeca",
+        "step1.detected_irk_ble": "IRK verificado (señal BLE activa)",
+        "step1.irk_waiting": "Esperando a tu Apple Watch con IRK... El resto de dispositivos Apple de abajo se ignoran.",
         "step1.status_idle_off_wrist": "Reloj en reposo / bloqueado / fuera de muñeca",
-        "step1.status_candidate": "Candidato Apple",
+        "step1.status_candidate": "Apple Nearby Info",
         "step1.irk_summary": "Avanzado: Identificación exacta del reloj con IRK (Recomendado en oficinas)",
         "step1.irk_desc": "Si hay varios Apple Watch cerca o el tuyo no se confirma automáticamente, vincula su clave IRK de 32 caracteres hexadecimales para seguir únicamente tu reloj aunque rote la dirección MAC.",
         "step1.irk_ph": "IRK hex de 32 caracteres (ej. ec0234a3...)",
@@ -209,12 +214,13 @@ const TRANSLATIONS = {
 
         // Device Labels
         "dev.irk_on_wrist": "Apple Watch (IRK verificado · En muñeca)",
+        "dev.irk_connected": "Apple Watch (IRK verificado)",
         "dev.irk_idle": "Apple Watch (IRK verificado · En reposo / Bloqueado)",
         "dev.watch_on_wrist": "Apple Watch (En tu muñeca y desbloqueado)",
         "dev.watch_off_wrist": "Apple Watch (Bloqueado / Fuera de muñeca / En cargador)",
         "dev.watch_idle": "Apple Watch (En reposo / Pantalla apagada)",
         "dev.watch_lost": "Apple Watch (Sin señal / Fuera de alcance)",
-        "dev.candidate": "Dispositivo Apple (Candidato Apple Watch)",
+        "dev.candidate": "Dispositivo Apple (BLE sin identificar)",
 
         "step2.header": "Calibración de Proximidad en Vivo",
         "step2.subtitle": "Observa el medidor de señal ultra-preciso en tiempo real. Ajusta los umbrales para sentarte y alejarte de tu PC.",

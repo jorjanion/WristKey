@@ -197,7 +197,10 @@ function showUpdateBanner(update) {
 
 function formatDeviceDisplayName(dev) {
     if (dev.irk_matched) {
-        return dev.on_wrist ? t("dev.irk_on_wrist") : t("dev.irk_idle");
+        if (dev.on_wrist) {
+            return dev.has_continuity_state === false ? t("dev.irk_connected") : t("dev.irk_on_wrist");
+        }
+        return t("dev.irk_idle");
     }
     if (dev.is_confirmed_watch) {
         if (dev.on_wrist) return t("dev.watch_on_wrist");
@@ -354,14 +357,15 @@ function renderDiscoveredDevices(devices) {
     }
 
     // Keep backend priority order (IRK match -> confirmed watch -> on wrist -> RSSI)
-    // Auto-select only when an IRK-matched watch appears or when no device is selected yet.
+    // Auto-select only when an IRK-matched watch appears or when no IRK and no device are selected yet.
+    const hasIrkConfigured = Boolean(targetIrkHex && targetIrkHex.trim().length > 0);
     const irkMatch = devices.find(d => d.irk_matched);
     if (irkMatch && selectedMac !== irkMatch.mac) {
         selectedMac = irkMatch.mac;
         currentRssi = irkMatch.rssi;
         localStorage.setItem("wristkey_selected_mac", selectedMac);
         syncEngineSettings();
-    } else if (!selectedMac) {
+    } else if (!hasIrkConfigured && !selectedMac) {
         selectedMac = devices[0].mac;
         currentRssi = devices[0].rssi;
         localStorage.setItem("wristkey_selected_mac", selectedMac);
@@ -379,6 +383,19 @@ function renderDiscoveredDevices(devices) {
 
     const empty = list.querySelector(".empty-state");
     if (empty) empty.remove();
+
+    let irkNote = list.querySelector(".irk-waiting-note");
+    if (hasIrkConfigured && !irkMatch) {
+        if (!irkNote) {
+            irkNote = document.createElement("div");
+            irkNote.className = "irk-waiting-note";
+            irkNote.style.cssText = "font-size: 12px; color: var(--text-secondary); padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); margin-bottom: 6px;";
+            list.prepend(irkNote);
+        }
+        irkNote.textContent = t("step1.irk_waiting");
+    } else if (irkNote) {
+        irkNote.remove();
+    }
 
     devices.forEach((dev, idx) => {
         const signal = getHumanSignal(dev.rssi);
@@ -398,18 +415,21 @@ function renderDiscoveredDevices(devices) {
             });
         }
 
-        const isSelected = selectedMac === dev.mac;
-        item.className = `device-item ${isSelected ? "selected" : ""} ${isClosestWatch ? "is-closest" : ""}`;
+        const isSelected = hasIrkConfigured ? dev.irk_matched : selectedMac === dev.mac;
+        item.className = `device-item ${isSelected ? "selected" : ""} ${!hasIrkConfigured && isClosestWatch ? "is-closest" : ""}`;
+        item.style.opacity = hasIrkConfigured && !dev.irk_matched ? "0.6" : "";
 
         let badgeHtml = "";
         if (dev.irk_matched) {
             badgeHtml = `<span class="badge-closest" style="background: var(--success); color: #000;">${t("step1.badge_irk_verified")}</span>`;
-        } else if (isClosestWatch && dev.is_confirmed_watch && dev.on_wrist) {
+        } else if (!hasIrkConfigured && isClosestWatch && dev.is_confirmed_watch && dev.on_wrist) {
             badgeHtml = `<span class="badge-closest">${t("step1.badge_your_watch")}</span>`;
         }
 
         let statusDesc = "";
-        if (dev.is_confirmed_watch && dev.on_wrist) {
+        if (dev.irk_matched && dev.on_wrist && dev.has_continuity_state === false) {
+            statusDesc = t("step1.detected_irk_ble");
+        } else if (dev.is_confirmed_watch && dev.on_wrist) {
             statusDesc = t("step1.detected_on_wrist");
         } else if (dev.is_confirmed_watch) {
             statusDesc = `${t("step1.status_idle_off_wrist")} (${dev.action_label || dev.frame_type})`;
@@ -417,10 +437,12 @@ function renderDiscoveredDevices(devices) {
             statusDesc = `${t("step1.status_candidate")} (${dev.action_label || dev.frame_type})`;
         }
 
+        const deviceIcon = dev.irk_matched || dev.is_confirmed_watch ? "⌚" : "📱";
+
         item.innerHTML = `
             <div>
                 <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
-                    <span class="badge-watch">⌚ ${formatDeviceDisplayName(dev)}</span>
+                    <span class="badge-watch">${deviceIcon} ${formatDeviceDisplayName(dev)}</span>
                     ${badgeHtml}
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-secondary); font-family: monospace;">${dev.mac} · ${statusDesc}</div>
