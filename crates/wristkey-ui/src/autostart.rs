@@ -15,7 +15,10 @@ pub fn get_autostart_enabled() -> bool {
             RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
         };
 
-        let subkey_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+        let subkey_w: Vec<u16> = RUN_SUBKEY
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let val_w: Vec<u16> = RUN_VALUE_NAME
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -68,7 +71,10 @@ pub fn set_autostart_enabled(enabled: bool, start_minimized: bool) -> Result<(),
             HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
         };
 
-        let subkey_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+        let subkey_w: Vec<u16> = RUN_SUBKEY
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let val_w: Vec<u16> = RUN_VALUE_NAME
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -139,7 +145,10 @@ pub fn set_autostart_enabled(enabled: bool, start_minimized: bool) -> Result<(),
                 return Ok(());
             }
             if open_res != WIN32_ERROR(0) {
-                return Err(format!("Failed to open Run registry key (code {})", open_res.0));
+                return Err(format!(
+                    "Failed to open Run registry key (code {})",
+                    open_res.0
+                ));
             }
             let del_res = unsafe { RegDeleteValueW(h_key, PCWSTR(val_w.as_ptr())) };
             unsafe {

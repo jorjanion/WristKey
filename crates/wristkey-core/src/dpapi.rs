@@ -223,7 +223,10 @@ impl CredentialVault {
         }
 
         fs::write(&self.vault_path, encrypted)?;
-        info!("Saved encrypted credentials to vault: {:?}", self.vault_path);
+        info!(
+            "Saved encrypted credentials to vault: {:?}",
+            self.vault_path
+        );
         Ok(())
     }
 
@@ -596,7 +599,8 @@ mod tests {
         let encrypted = protect_data(original, Some(entropy)).expect("Protect should succeed");
         assert_ne!(encrypted.as_slice(), original.as_slice());
 
-        let decrypted = unprotect_data(&encrypted, Some(entropy)).expect("Unprotect should succeed");
+        let decrypted =
+            unprotect_data(&encrypted, Some(entropy)).expect("Unprotect should succeed");
         assert_eq!(decrypted.as_slice(), original.as_slice());
     }
 

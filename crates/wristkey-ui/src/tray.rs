@@ -9,8 +9,13 @@ pub fn setup_tray(app: &mut App) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let pause_15_item = MenuItem::with_id(app, "pause_15", "Pause 15 minutes", true, None::<&str>)?;
     let pause_60_item = MenuItem::with_id(app, "pause_60", "Pause 1 hour", true, None::<&str>)?;
-    let pause_indef_item =
-        MenuItem::with_id(app, "pause_indef", "Pause until resumed", true, None::<&str>)?;
+    let pause_indef_item = MenuItem::with_id(
+        app,
+        "pause_indef",
+        "Pause until resumed",
+        true,
+        None::<&str>,
+    )?;
     let resume_item = MenuItem::with_id(app, "resume", "Resume Protection", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let lock_item = MenuItem::with_id(app, "lock", "Lock PC Now", true, None::<&str>)?;

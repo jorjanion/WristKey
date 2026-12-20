@@ -91,7 +91,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.test_lock {
-        println!("{}", "Testing Windows user32::LockWorkStation()...".yellow());
+        println!(
+            "{}",
+            "Testing Windows user32::LockWorkStation()...".yellow()
+        );
         match lock_workstation() {
             Ok(_) => println!("{}", "Workstation locked successfully!".green().bold()),
             Err(e) => eprintln!("{} {}", "Lock failed:".red().bold(), e),
@@ -100,7 +103,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.wake_logon {
-        println!("{}", "Waking display and triggering lock screen...".yellow());
+        println!(
+            "{}",
+            "Waking display and triggering lock screen...".yellow()
+        );
         LockScreenController::wake_and_prompt_logon();
         println!("{}", "Wake signal sent.".green().bold());
         return Ok(());
@@ -117,7 +123,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.clear_credentials {
         let vault = CredentialVault::new_default();
         vault.clear()?;
-        println!("{}", "Credential vault cleared successfully.".green().bold());
+        println!(
+            "{}",
+            "Credential vault cleared successfully.".green().bold()
+        );
         return Ok(());
     }
 
@@ -138,14 +147,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn print_banner() {
-    println!("{}", "==========================================================".cyan());
-    println!("{}", "       WristKey - Apple Watch Proximity Unlock/Lock       ".cyan().bold());
-    println!("{}", "              Windows 11 / 10 BLE Engine (Phase 3)        ".cyan());
-    println!("{}", "==========================================================".cyan());
+    println!(
+        "{}",
+        "==========================================================".cyan()
+    );
+    println!(
+        "{}",
+        "       WristKey - Apple Watch Proximity Unlock/Lock       "
+            .cyan()
+            .bold()
+    );
+    println!(
+        "{}",
+        "              Windows 11 / 10 BLE Engine (Phase 3)        ".cyan()
+    );
+    println!(
+        "{}",
+        "==========================================================".cyan()
+    );
 }
 
 fn run_setup_credentials() -> Result<(), Box<dyn std::error::Error>> {
-    println!("\n{}", "--- Windows Credential Setup (DPAPI Encrypted Vault) ---".bold().magenta());
+    println!(
+        "\n{}",
+        "--- Windows Credential Setup (DPAPI Encrypted Vault) ---"
+            .bold()
+            .magenta()
+    );
     println!("Credentials are encrypted with your Windows account master key.");
     println!("They will only be used to authorize session unlock via the Credential Provider.\n");
 
@@ -189,7 +217,10 @@ fn run_setup_credentials() -> Result<(), Box<dyn std::error::Error>> {
         "SUCCESS:".green().bold(),
         vault.vault_path()
     );
-    println!("Proximity unlock is now enabled for user: {}\\{}", creds.domain, creds.username);
+    println!(
+        "Proximity unlock is now enabled for user: {}\\{}",
+        creds.domain, creds.username
+    );
     Ok(())
 }
 
@@ -200,7 +231,8 @@ fn run_test_vault() -> Result<(), Box<dyn std::error::Error>> {
     if !vault.exists() {
         println!(
             "{}",
-            "Vault does not exist yet. Run 'wristkey-cli --setup-credentials' to create it.".yellow()
+            "Vault does not exist yet. Run 'wristkey-cli --setup-credentials' to create it."
+                .yellow()
         );
         return Ok(());
     }
@@ -221,7 +253,10 @@ fn run_test_vault() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_list_keys() -> Result<(), Box<dyn std::error::Error>> {
-    println!("\n{}", "Querying Windows Registry for paired Bluetooth keys...".bold());
+    println!(
+        "\n{}",
+        "Querying Windows Registry for paired Bluetooth keys...".bold()
+    );
     let elevated = is_elevated();
     println!(
         "Process integrity: {}",
@@ -235,11 +270,18 @@ fn run_list_keys() -> Result<(), Box<dyn std::error::Error>> {
     match read_paired_bluetooth_keys() {
         Ok(keys) => {
             if keys.is_empty() {
-                println!("{}", "No paired Bluetooth keys found in BTHPORT registry.".yellow());
+                println!(
+                    "{}",
+                    "No paired Bluetooth keys found in BTHPORT registry.".yellow()
+                );
             } else {
                 println!("\nFound {} paired device key(s):", keys.len());
                 for (idx, key) in keys.iter().enumerate() {
-                    println!("\n[{}] Device MAC: {}", idx + 1, key.device_mac.cyan().bold());
+                    println!(
+                        "\n[{}] Device MAC: {}",
+                        idx + 1,
+                        key.device_mac.cyan().bold()
+                    );
                     println!("    Host Adapter: {}", key.host_adapter_mac);
                     if let Some(ref irk_hex) = key.irk_hex {
                         println!("    IRK:          {}", irk_hex.green().bold());
@@ -262,7 +304,9 @@ fn run_list_keys() -> Result<(), Box<dyn std::error::Error>> {
                     "\nTip: To dump paired IRKs from Windows Registry directly, run this command from an elevated (Administrator) terminal: \n  {}",
                     "wristkey-cli --list-keys".cyan().bold()
                 );
-                println!("Alternatively, you can provide your IRK manually via the --irk <HEX> flag.");
+                println!(
+                    "Alternatively, you can provide your IRK manually via the --irk <HEX> flag."
+                );
             }
         }
     }
@@ -271,10 +315,13 @@ fn run_list_keys() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_crypto_verification() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", "\nVerifying Bluetooth SIG ah(k, r) cryptographic test vector...".bold());
+    println!(
+        "{}",
+        "\nVerifying Bluetooth SIG ah(k, r) cryptographic test vector...".bold()
+    );
     let irk: [u8; 16] = [
-        0xec, 0x02, 0x34, 0xa3, 0x57, 0xc8, 0xad, 0x05,
-        0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39, 0x7d, 0x9b,
+        0xec, 0x02, 0x34, 0xa3, 0x57, 0xc8, 0xad, 0x05, 0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39, 0x7d,
+        0x9b,
     ];
     let prand: [u8; 3] = [0x70, 0x81, 0x94];
     let expected_hash: [u8; 3] = [0x0d, 0xfb, 0xaa];
@@ -283,12 +330,26 @@ fn run_crypto_verification() -> Result<(), Box<dyn std::error::Error>> {
     let computed = resolver.compute_ah(&prand);
 
     println!("IRK:           ec0234a357c8ad05341010a60a397d9b");
-    println!("Prand:         {:02x}{:02x}{:02x}", prand[0], prand[1], prand[2]);
-    println!("Expected Hash: {:02x}{:02x}{:02x}", expected_hash[0], expected_hash[1], expected_hash[2]);
-    println!("Computed Hash: {:02x}{:02x}{:02x}", computed[0], computed[1], computed[2]);
+    println!(
+        "Prand:         {:02x}{:02x}{:02x}",
+        prand[0], prand[1], prand[2]
+    );
+    println!(
+        "Expected Hash: {:02x}{:02x}{:02x}",
+        expected_hash[0], expected_hash[1], expected_hash[2]
+    );
+    println!(
+        "Computed Hash: {:02x}{:02x}{:02x}",
+        computed[0], computed[1], computed[2]
+    );
 
     if computed == expected_hash {
-        println!("{}", "[PASS] Cryptographic resolution matches Bluetooth SIG standard 100%.".green().bold());
+        println!(
+            "{}",
+            "[PASS] Cryptographic resolution matches Bluetooth SIG standard 100%."
+                .green()
+                .bold()
+        );
     } else {
         println!("{}", "[FAIL] Hash mismatch!".red().bold());
     }
@@ -297,14 +358,24 @@ fn run_crypto_verification() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_telemetry(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    println!("\n{}", "--- Live Apple Continuity Telemetry Inspector ---".magenta().bold());
-    println!("Decoding Nearby Info (0x10) flags in real time (On-Wrist, Locked, Wi-Fi, Auto-Unlock)...");
+    println!(
+        "\n{}",
+        "--- Live Apple Continuity Telemetry Inspector ---"
+            .magenta()
+            .bold()
+    );
+    println!(
+        "Decoding Nearby Info (0x10) flags in real time (On-Wrist, Locked, Wi-Fi, Auto-Unlock)..."
+    );
 
     let resolver = if let Some(ref irk_hex) = args.irk {
         println!("Filtering exclusively for IRK: {}", irk_hex.yellow());
         Some(IrkResolver::from_hex(irk_hex)?)
     } else {
-        println!("{}", "Inspecting all Apple BLE advertisement packets...".yellow());
+        println!(
+            "{}",
+            "Inspecting all Apple BLE advertisement packets...".yellow()
+        );
         None
     };
 
@@ -321,18 +392,34 @@ fn run_telemetry(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
             if let Some(ref frame) = event.apple_frame {
                 let mac_str = format_mac(event.mac);
-                println!("\n[Packet from {} | RSSI: {} dBm]", mac_str.cyan(), event.rssi);
+                println!(
+                    "\n[Packet from {} | RSSI: {} dBm]",
+                    mac_str.cyan(),
+                    event.rssi
+                );
                 println!("  Protocol:     {}", frame.message_type_name.bold());
                 if let Some(code) = frame.action_code {
-                    println!("  Action:       0x{:02X} ({})", code, frame.action_name.as_deref().unwrap_or(""));
+                    println!(
+                        "  Action:       0x{:02X} ({})",
+                        code,
+                        frame.action_name.as_deref().unwrap_or("")
+                    );
                 }
                 println!(
                     "  On Wrist:     {}",
-                    if frame.is_on_wrist { "YES".green().bold() } else { "NO".red() }
+                    if frame.is_on_wrist {
+                        "YES".green().bold()
+                    } else {
+                        "NO".red()
+                    }
                 );
                 println!(
                     "  Passcode:     {}",
-                    if frame.is_locked { "LOCKED".red().bold() } else { "UNLOCKED".green().bold() }
+                    if frame.is_locked {
+                        "LOCKED".red().bold()
+                    } else {
+                        "UNLOCKED".green().bold()
+                    }
                 );
                 println!(
                     "  Eligible:     {}",
@@ -342,9 +429,22 @@ fn run_telemetry(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                         "UNAUTHORIZED".red()
                     }
                 );
-                println!("  Auto-Unlock:  {}", if frame.auto_unlock_capable { "Yes" } else { "No" });
-                println!("  Wi-Fi Active: {}", if frame.wifi_on { "Yes" } else { "No" });
-                println!("  iCloud Prim:  {}", if frame.is_primary_icloud { "Yes" } else { "No" });
+                println!(
+                    "  Auto-Unlock:  {}",
+                    if frame.auto_unlock_capable {
+                        "Yes"
+                    } else {
+                        "No"
+                    }
+                );
+                println!(
+                    "  Wi-Fi Active: {}",
+                    if frame.wifi_on { "Yes" } else { "No" }
+                );
+                println!(
+                    "  iCloud Prim:  {}",
+                    if frame.is_primary_icloud { "Yes" } else { "No" }
+                );
                 if let Some(ref tag) = frame.auth_tag {
                     println!("  Auth Tag:     {:02X?}", tag);
                 }
@@ -356,11 +456,17 @@ fn run_telemetry(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    println!("\n{}", "Initializing BLE Scanner & IPC Server (Phase 3)...".bold());
+    println!(
+        "\n{}",
+        "Initializing BLE Scanner & IPC Server (Phase 3)...".bold()
+    );
     if let Some(ref irk) = args.irk {
         println!("Filtering exclusively for IRK: {}", irk.yellow());
     } else {
-        println!("{}", "Listening for all Apple BLE devices (Nearby Info & Continuity)...".yellow());
+        println!(
+            "{}",
+            "Listening for all Apple BLE devices (Nearby Info & Continuity)...".yellow()
+        );
     }
 
     if args.auto_lock {
@@ -368,7 +474,12 @@ fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.auto_unlock {
-        println!("{}", "AUTO-UNLOCK ENABLED: System will wake display and authorize unlock in close range!".green().bold());
+        println!(
+            "{}",
+            "AUTO-UNLOCK ENABLED: System will wake display and authorize unlock in close range!"
+                .green()
+                .bold()
+        );
     }
 
     let config = WristKeyConfig {
@@ -392,8 +503,16 @@ fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 IpcWatchStatus {
                     is_ready: mgr.can_unlock(),
                     smoothed_rssi: mgr.rssi_tracker.smoothed_rssi,
-                    is_on_wrist: mgr.last_frame.as_ref().map(|f| f.is_on_wrist).unwrap_or(false),
-                    is_locked: mgr.last_frame.as_ref().map(|f| f.is_locked).unwrap_or(false),
+                    is_on_wrist: mgr
+                        .last_frame
+                        .as_ref()
+                        .map(|f| f.is_on_wrist)
+                        .unwrap_or(false),
+                    is_locked: mgr
+                        .last_frame
+                        .as_ref()
+                        .map(|f| f.is_locked)
+                        .unwrap_or(false),
                     irk_verified: true,
                     auto_unlock_enabled: eng.config.auto_unlock_enabled,
                 }
@@ -409,7 +528,10 @@ fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut scanner = BleScanner::new();
     let rx = scanner.start()?;
 
-    println!("\n{:<19} {:<8} {:<18} {:<24}", "MAC Address", "RSSI", "Apple Type", "On-Wrist / Status");
+    println!(
+        "\n{:<19} {:<8} {:<18} {:<24}",
+        "MAC Address", "RSSI", "Apple Type", "On-Wrist / Status"
+    );
     println!("{}", "-".repeat(74));
 
     loop {
@@ -458,9 +580,15 @@ fn run_scan(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_calibration(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    println!("\n{}", "--- Real-Time Proximity Calibration ---".bold().magenta());
+    println!(
+        "\n{}",
+        "--- Real-Time Proximity Calibration ---".bold().magenta()
+    );
     println!("Sit at your desk or walk away to observe the signal meter.");
-    println!("Lock Threshold: {} dBm | Unlock Threshold: {} dBm\n", args.lock_threshold, args.unlock_threshold);
+    println!(
+        "Lock Threshold: {} dBm | Unlock Threshold: {} dBm\n",
+        args.lock_threshold, args.unlock_threshold
+    );
 
     let mut scanner = BleScanner::new();
     let rx = scanner.start()?;
@@ -492,7 +620,9 @@ fn run_calibration(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     let bar = render_meter(smoothed, -100.0, -40.0, 20);
 
                     let status_str = match mgr.security_status() {
-                        WatchSecurityStatus::AuthorizedInProximity => "NEAR (Ready to Unlock)".green().bold(),
+                        WatchSecurityStatus::AuthorizedInProximity => {
+                            "NEAR (Ready to Unlock)".green().bold()
+                        }
                         WatchSecurityStatus::AuthorizedFar => "FAR (Lock Zone)".red().bold(),
                         WatchSecurityStatus::DetectedUnauthorized { reason } => {
                             format!("UNAUTHORIZED ({})", reason).red()

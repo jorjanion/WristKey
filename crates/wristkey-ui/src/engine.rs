@@ -311,9 +311,7 @@ pub fn start_native_proximity_engine() {
                     && reading.seconds_since_last_packet < 3.0
                     && reading.rssi >= settings.unlock_threshold_dbm as f32
                     && (!settings.require_on_wrist
-                        || (reading.is_confirmed_watch
-                            && reading.on_wrist
-                            && reading.is_unlocked));
+                        || (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked));
 
                 if is_near {
                     consecutive_near_ticks += 1;

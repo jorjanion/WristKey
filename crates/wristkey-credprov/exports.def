@@ -1,0 +1,5 @@
+LIBRARY wristkey_credprov
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllRegisterServer PRIVATE
+    DllUnregisterServer PRIVATE

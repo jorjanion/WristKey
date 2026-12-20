@@ -103,8 +103,12 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
         use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, WIN32_ERROR};
         use windows::Win32::System::Registry::*;
 
-        const BTHPORT_KEYS_PATH: &str = "SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys";
-        let subkey_w: Vec<u16> = BTHPORT_KEYS_PATH.encode_utf16().chain(std::iter::once(0)).collect();
+        const BTHPORT_KEYS_PATH: &str =
+            "SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys";
+        let subkey_w: Vec<u16> = BTHPORT_KEYS_PATH
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
 
         let mut h_keys = HKEY::default();
         let open_res = unsafe {
@@ -122,7 +126,10 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
         } else if open_res == ERROR_FILE_NOT_FOUND {
             return Err(RegistryError::PathNotFound(BTHPORT_KEYS_PATH.to_string()));
         } else if open_res != WIN32_ERROR(0) {
-            return Err(RegistryError::Win32(open_res.0, format!("RegOpenKeyExW failed: {}", open_res.0)));
+            return Err(RegistryError::Win32(
+                open_res.0,
+                format!("RegOpenKeyExW failed: {}", open_res.0),
+            ));
         }
 
         let mut results = Vec::new();
@@ -150,11 +157,15 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
                 break; // No more adapter keys
             }
 
-            let adapter_mac = String::from_utf16_lossy(&adapter_name_buf[..adapter_name_len as usize]);
+            let adapter_mac =
+                String::from_utf16_lossy(&adapter_name_buf[..adapter_name_len as usize]);
             debug!("Found Bluetooth host adapter in registry: {}", adapter_mac);
 
             // Open adapter key
-            let adapter_w: Vec<u16> = adapter_mac.encode_utf16().chain(std::iter::once(0)).collect();
+            let adapter_w: Vec<u16> = adapter_mac
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let mut h_adapter = HKEY::default();
             let open_adapter = unsafe {
                 RegOpenKeyExW(
@@ -194,9 +205,19 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
                     debug!("Found BLE peripheral key subkey: {}", dev_mac);
 
                     // Open device subkey to read IRK / LTK
-                    let dev_w: Vec<u16> = dev_mac.encode_utf16().chain(std::iter::once(0)).collect();
+                    let dev_w: Vec<u16> =
+                        dev_mac.encode_utf16().chain(std::iter::once(0)).collect();
                     let mut h_dev = HKEY::default();
-                    if unsafe { RegOpenKeyExW(h_adapter, PCWSTR(dev_w.as_ptr()), None, KEY_READ, &mut h_dev) } == WIN32_ERROR(0) {
+                    if unsafe {
+                        RegOpenKeyExW(
+                            h_adapter,
+                            PCWSTR(dev_w.as_ptr()),
+                            None,
+                            KEY_READ,
+                            &mut h_dev,
+                        )
+                    } == WIN32_ERROR(0)
+                    {
                         let irk = read_binary_value(h_dev, "IRK");
                         let ltk = read_binary_value(h_dev, "LTK");
 
@@ -212,7 +233,9 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
                             name: None,
                         });
 
-                        unsafe { let _ = RegCloseKey(h_dev); };
+                        unsafe {
+                            let _ = RegCloseKey(h_dev);
+                        };
                     }
 
                     dev_index += 1;
@@ -250,7 +273,10 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
                         key_bytes.copy_from_slice(&data_buf[..16]);
 
                         // Only add if not already captured as BLE
-                        if !results.iter().any(|r| r.device_mac.eq_ignore_ascii_case(&val_name)) {
+                        if !results
+                            .iter()
+                            .any(|r| r.device_mac.eq_ignore_ascii_case(&val_name))
+                        {
                             results.push(PairedBluetoothKey {
                                 host_adapter_mac: adapter_mac.clone(),
                                 device_mac: val_name,
@@ -266,15 +292,22 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
                     val_index += 1;
                 }
 
-                unsafe { let _ = RegCloseKey(h_adapter); };
+                unsafe {
+                    let _ = RegCloseKey(h_adapter);
+                };
             }
 
             adapter_index += 1;
         }
 
-        unsafe { let _ = RegCloseKey(h_keys); };
+        unsafe {
+            let _ = RegCloseKey(h_keys);
+        };
 
-        info!("Extracted {} paired Bluetooth key(s) from Windows Registry.", results.len());
+        info!(
+            "Extracted {} paired Bluetooth key(s) from Windows Registry.",
+            results.len()
+        );
         Ok(results)
     }
 
@@ -285,7 +318,10 @@ pub fn read_paired_bluetooth_keys() -> Result<Vec<PairedBluetoothKey>, RegistryE
 }
 
 #[cfg(windows)]
-fn read_binary_value(hkey: windows::Win32::System::Registry::HKEY, val_name: &str) -> Option<[u8; 16]> {
+fn read_binary_value(
+    hkey: windows::Win32::System::Registry::HKEY,
+    val_name: &str,
+) -> Option<[u8; 16]> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::WIN32_ERROR;
     use windows::Win32::System::Registry::*;

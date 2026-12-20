@@ -486,8 +486,7 @@ mod tests {
     fn test_parse_multi_tlv_concatenated_payload() {
         // Multi-TLV payload: Proximity Pairing (0x07, len 2) followed by Nearby Info (0x10, len 5)
         let raw = vec![
-            0x07, 0x02, 0xAA, 0xBB,
-            0x10, 0x05, 0x1A, 0x44, 0x11, 0x22, 0x33,
+            0x07, 0x02, 0xAA, 0xBB, 0x10, 0x05, 0x1A, 0x44, 0x11, 0x22, 0x33,
         ];
         let frame = AppleContinuityFrame::parse(&raw).expect("Must parse multi-TLV");
         // Nearby Info with on-wrist has higher priority
@@ -502,7 +501,8 @@ mod tests {
         // Captured live from user's Apple Watch SE (watchOS 10.6.2) on wrist:
         // Type 0x10 (Nearby Info), Length 0x07, Action 0x3B (0x0B Recent Interaction), Status 0x1F, Auth Tag/Entropy, Device Class 0x28 (0x28 >> 3 == 5: Apple Watch)
         let raw = vec![0x10, 0x07, 0x3B, 0x1F, 0x2E, 0xD6, 0xDB, 0x68, 0x28];
-        let frame = AppleContinuityFrame::parse(&raw).expect("Must parse Apple Watch SE live frame");
+        let frame =
+            AppleContinuityFrame::parse(&raw).expect("Must parse Apple Watch SE live frame");
 
         assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
         assert!(frame.is_confirmed_apple_watch());
@@ -530,8 +530,7 @@ mod tests {
     #[test]
     fn test_parse_multi_tlv_with_watch_device_class() {
         let raw = vec![
-            0x07, 0x02, 0xAA, 0xBB,
-            0x10, 0x07, 0x3B, 0x1F, 0x2E, 0xD6, 0xDB, 0x68, 0x28,
+            0x07, 0x02, 0xAA, 0xBB, 0x10, 0x07, 0x3B, 0x1F, 0x2E, 0xD6, 0xDB, 0x68, 0x28,
         ];
         let frame = AppleContinuityFrame::parse(&raw).expect("Must parse multi-TLV watch frame");
 
@@ -556,19 +555,24 @@ mod tests {
     #[test]
     fn test_explicitly_off_wrist_vs_idle_screen_off() {
         // Unlocked idle (screen off while worn) -> NOT explicitly off-wrist
-        let idle = AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x44, 0x11, 0x22, 0x33]).unwrap();
+        let idle =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x13, 0x44, 0x11, 0x22, 0x33]).unwrap();
         assert!(!idle.is_explicitly_off_wrist());
 
         // Unlocked screen on -> NOT explicitly off-wrist
-        let screen_on = AppleContinuityFrame::parse(&[0x10, 0x05, 0x17, 0x44, 0x11, 0x22, 0x33]).unwrap();
+        let screen_on =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x17, 0x44, 0x11, 0x22, 0x33]).unwrap();
         assert!(!screen_on.is_explicitly_off_wrist());
 
         // Passcode locked -> explicitly off-wrist
-        let locked = AppleContinuityFrame::parse(&[0x10, 0x05, 0x03, 0x64, 0x11, 0x22, 0x33]).unwrap();
+        let locked =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x03, 0x64, 0x11, 0x22, 0x33]).unwrap();
         assert!(locked.is_explicitly_off_wrist());
 
         // On charger (0x05) -> explicitly off-wrist
-        let charger = AppleContinuityFrame::parse(&[0x10, 0x07, 0x35, 0x1F, 0x1F, 0x66, 0xAD, 0x73, 0x28]).unwrap();
+        let charger =
+            AppleContinuityFrame::parse(&[0x10, 0x07, 0x35, 0x1F, 0x1F, 0x66, 0xAD, 0x73, 0x28])
+                .unwrap();
         assert!(charger.is_explicitly_off_wrist());
 
         // Magic Switch off wrist (0x03) -> explicitly off-wrist
@@ -583,25 +587,34 @@ mod tests {
     #[test]
     fn test_iphone_with_bit7_status_flags_not_misclassified_as_watch() {
         // Common iPhone/iPad/Mac Nearby Info frames with status bit 0x80 (e.g. 0x98, 0xD8) and action 0x0B
-        let iphone_98 = AppleContinuityFrame::parse(&[0x10, 0x05, 0x3B, 0x98, 0x11, 0x22, 0x33]).unwrap();
+        let iphone_98 =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x3B, 0x98, 0x11, 0x22, 0x33]).unwrap();
         assert!(!iphone_98.is_confirmed_apple_watch());
         assert!(!iphone_98.is_on_wrist);
         assert!(iphone_98.is_nearby_info_candidate());
 
-        let mac_d8 = AppleContinuityFrame::parse(&[0x10, 0x05, 0x1B, 0xD8, 0xAA, 0xBB, 0xCC]).unwrap();
+        let mac_d8 =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x1B, 0xD8, 0xAA, 0xBB, 0xCC]).unwrap();
         assert!(!mac_d8.is_confirmed_apple_watch());
         assert!(!mac_d8.is_on_wrist);
         assert!(mac_d8.is_nearby_info_candidate());
 
         // Non-watch device class (e.g. 0x10 >> 3 == 2) must never be confirmed as Apple Watch
-        let non_watch_class = AppleContinuityFrame::parse(&[0x10, 0x07, 0x3B, 0x44, 0x11, 0x22, 0x33, 0x44, 0x10]).unwrap();
+        let non_watch_class =
+            AppleContinuityFrame::parse(&[0x10, 0x07, 0x3B, 0x44, 0x11, 0x22, 0x33, 0x44, 0x10])
+                .unwrap();
         assert!(!non_watch_class.is_confirmed_apple_watch());
         assert!(!non_watch_class.is_on_wrist);
 
         // Decoded action codes instead of generic "Other Action"
-        let audio_bg = AppleContinuityFrame::parse(&[0x10, 0x05, 0x14, 0x04, 0x11, 0x22, 0x33]).unwrap();
-        assert_eq!(audio_bg.action_name.as_deref(), Some("Audio Playing (Background)"));
-        let unknown_code = AppleContinuityFrame::parse(&[0x10, 0x05, 0x12, 0x04, 0x11, 0x22, 0x33]).unwrap();
+        let audio_bg =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x14, 0x04, 0x11, 0x22, 0x33]).unwrap();
+        assert_eq!(
+            audio_bg.action_name.as_deref(),
+            Some("Audio Playing (Background)")
+        );
+        let unknown_code =
+            AppleContinuityFrame::parse(&[0x10, 0x05, 0x12, 0x04, 0x11, 0x22, 0x33]).unwrap();
         assert_eq!(unknown_code.action_name.as_deref(), Some("Action 0x02"));
     }
 }

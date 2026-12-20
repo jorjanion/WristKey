@@ -227,8 +227,8 @@ impl IpcServer {
 
                     // Wait for client connection
                     let connected = unsafe { ConnectNamedPipe(h_pipe, None) };
-                    let client_connected = connected.is_ok()
-                        || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                    let client_connected =
+                        connected.is_ok() || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
 
                     if !is_running.load(Ordering::SeqCst) {
                         unsafe {
@@ -375,7 +375,10 @@ impl IpcServer {
 
         let req_len = u32::from_le_bytes(len_buf) as usize;
         if req_len == 0 || req_len > MAX_IPC_MESSAGE_LEN {
-            error!("Rejected IPC request with out-of-bounds length: {}", req_len);
+            error!(
+                "Rejected IPC request with out-of-bounds length: {}",
+                req_len
+            );
             return;
         }
 

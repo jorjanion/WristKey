@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [ main ]
     tags:
       - 'v*'
   pull_request:
@@ -10,7 +11,7 @@ on:
 
 jobs:
   test:
-    name: Test & Verify (Windows)
+    name: Format, Lint & Test (Windows)
     runs-on: windows-latest
 
     steps:
@@ -19,9 +20,17 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check Rust Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Cargo Workspace Tests
         run: cargo test --workspace --verbose
 
-      - name: Run Cargo Check
-        run: cargo check --workspace
+      - name: Check Optional Credential Provider IPC Feature
+        run: cargo check -p wristkey-ui --features credprov-ipc

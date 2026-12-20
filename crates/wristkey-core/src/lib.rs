@@ -15,8 +15,8 @@ pub use crypto::{format_mac, CryptoError, IrkResolver};
 pub use device::{WatchPresenceManager, WatchSecurityStatus};
 pub use dpapi::{
     get_msa_account_email, get_system_user_info, protect_data, unprotect_data,
-    validate_windows_logon, CredentialVault, DpapiError, IrkVault, SystemUserInfo,
-    UserCredentials, WindowsLogonResult,
+    validate_windows_logon, CredentialVault, DpapiError, IrkVault, SystemUserInfo, UserCredentials,
+    WindowsLogonResult,
 };
 pub use ipc::{
     send_ipc_request, IpcError, IpcRequest, IpcResponse, IpcServer, IpcWatchStatus,
@@ -92,8 +92,7 @@ impl WristKeyEngine {
             None
         };
 
-        let rssi_tracker =
-            RssiTracker::new(config.lock_threshold_dbm, config.unlock_threshold_dbm);
+        let rssi_tracker = RssiTracker::new(config.lock_threshold_dbm, config.unlock_threshold_dbm);
 
         Ok(Self {
             config,

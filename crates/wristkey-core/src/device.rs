@@ -103,7 +103,8 @@ impl WatchPresenceManager {
         let now = Instant::now();
 
         // Check if device is seen recently
-        if self.rssi_tracker.last_seen.is_none() || self.rssi_tracker.state == ProximityState::Lost {
+        if self.rssi_tracker.last_seen.is_none() || self.rssi_tracker.state == ProximityState::Lost
+        {
             return WatchSecurityStatus::NotDetected;
         }
 
@@ -120,7 +121,8 @@ impl WatchPresenceManager {
             if let Some(auth_time) = self.last_authorized_at {
                 if now.duration_since(auth_time) > self.on_wrist_timeout {
                     return WatchSecurityStatus::DetectedUnauthorized {
-                        reason: "Watch on-wrist telemetry timed out (removed from wrist?)".to_string(),
+                        reason: "Watch on-wrist telemetry timed out (removed from wrist?)"
+                            .to_string(),
                     };
                 }
             } else {
@@ -191,8 +193,8 @@ mod tests {
     fn test_presence_manager_flow() {
         // Bluetooth SIG test IRK
         let irk: [u8; 16] = [
-            0xec, 0x02, 0x34, 0xa3, 0x57, 0xc8, 0xad, 0x05,
-            0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39, 0x7d, 0x9b,
+            0xec, 0x02, 0x34, 0xa3, 0x57, 0xc8, 0xad, 0x05, 0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39,
+            0x7d, 0x9b,
         ];
         let resolver = IrkResolver::new(&irk);
         let prand = [0x70, 0x81, 0x94];
@@ -214,7 +216,10 @@ mod tests {
         let frame = AppleContinuityFrame::parse(&[0x10, 0x05, 0x1A, 0x44, 0x11, 0x22, 0x33]);
         assert!(mgr.feed_advertisement(valid_mac, -55, frame));
         assert!(mgr.can_unlock());
-        assert_eq!(mgr.security_status(), WatchSecurityStatus::AuthorizedInProximity);
+        assert_eq!(
+            mgr.security_status(),
+            WatchSecurityStatus::AuthorizedInProximity
+        );
 
         // If watch locks (e.g. taken off wrist), cannot unlock and triggers lock!
         let locked_frame = AppleContinuityFrame::parse(&[0x10, 0x05, 0x03, 0x64, 0x11, 0x22, 0x33]);

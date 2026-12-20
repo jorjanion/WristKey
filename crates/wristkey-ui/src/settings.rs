@@ -46,10 +46,11 @@ pub static ENGINE_SETTINGS: LazyLock<Arc<Mutex<EngineSettings>>> =
     LazyLock::new(|| Arc::new(Mutex::new(load_settings())));
 
 pub static IRK_RESOLVER: LazyLock<Arc<Mutex<Option<IrkResolver>>>> = LazyLock::new(|| {
-    let initial = ENGINE_SETTINGS
-        .lock()
-        .ok()
-        .and_then(|s| s.target_irk_hex.as_deref().and_then(|h| IrkResolver::from_hex(h).ok()));
+    let initial = ENGINE_SETTINGS.lock().ok().and_then(|s| {
+        s.target_irk_hex
+            .as_deref()
+            .and_then(|h| IrkResolver::from_hex(h).ok())
+    });
     Arc::new(Mutex::new(initial))
 });
 
