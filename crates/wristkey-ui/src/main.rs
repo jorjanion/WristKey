@@ -57,6 +57,13 @@ pub struct ProximityReadingDto {
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
+pub struct VaultStatusDto {
+    pub domain: String,
+    pub username: String,
+    pub password_len: usize,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
@@ -347,12 +354,8 @@ fn get_live_proximity(mac: Option<String>) -> ProximityReadingDto {
 }
 
 #[tauri::command]
-fn get_device_rssi(mac: String) -> Option<i16> {
-    if let Ok(lock) = DEVICES.lock() {
-        lock.get(&mac).map(|e| e.device.rssi)
-    } else {
-        None
-    }
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 #[tauri::command]
@@ -560,9 +563,20 @@ fn save_credentials(domain: String, username: String, password: String) -> Resul
 }
 
 #[tauri::command]
-fn test_vault() -> Result<UserCredentials, String> {
+fn test_vault() -> Result<VaultStatusDto, String> {
     let vault = CredentialVault::new_default();
-    vault.load().map_err(|e| e.to_string())
+    let creds = vault.load().map_err(|e| e.to_string())?;
+    Ok(VaultStatusDto {
+        domain: creds.domain,
+        username: creds.username,
+        password_len: creds.password.len(),
+    })
+}
+
+#[tauri::command]
+fn clear_credentials() -> Result<(), String> {
+    let vault = CredentialVault::new_default();
+    vault.clear().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1410,7 +1424,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_discovered_devices,
-            get_device_rssi,
+            get_app_version,
             get_live_proximity,
             is_running_as_admin,
             relaunch_as_admin,
@@ -1420,6 +1434,7 @@ fn main() {
             verify_irk,
             save_credentials,
             test_vault,
+            clear_credentials,
             test_windows_logon,
             get_system_user,
             test_workstation_lock,

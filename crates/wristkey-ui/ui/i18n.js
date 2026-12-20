@@ -97,6 +97,10 @@ const TRANSLATIONS = {
         "step3.ph_pass": "Enter your regular password",
         "step3.btn_save": "Save in DPAPI Vault",
         "step3.btn_test": "Verify Encryption",
+        "step3.btn_clear": "Clear Vault",
+        "step3.succ_cleared": "Credentials removed from DPAPI vault.",
+        "step3.ph_pass_saved": "Saved in DPAPI vault ({len} chars) - enter a new password to overwrite",
+        "step3.experimental_note": "<strong>Optional / In development:</strong> Auto-lock and screen wake work without saving credentials here. Full hands-free sign-in requires the upcoming Windows Credential Provider V2.",
         "step3.err_missing": "Please enter your Windows username and password/PIN.",
         "step3.succ_saved": "✓ Credentials saved and encrypted with DPAPI in Windows.",
         "step3.pin_warning": "⚠️ Windows Hello PIN (4-6 digits) is not a password. Automated unlock requires your actual account password.",
@@ -256,6 +260,10 @@ const TRANSLATIONS = {
         "step3.ph_pass": "Introduce tu contraseña habitual",
         "step3.btn_save": "Guardar en Bóveda DPAPI",
         "step3.btn_test": "Verificar Cifrado",
+        "step3.btn_clear": "Borrar Bóveda",
+        "step3.succ_cleared": "Credenciales eliminadas de la bóveda DPAPI.",
+        "step3.ph_pass_saved": "Guardada en bóveda DPAPI ({len} caracteres) - introduce otra para sobrescribir",
+        "step3.experimental_note": "<strong>Opcional / En desarrollo:</strong> El auto-bloqueo y el despertar de pantalla funcionan sin guardar credenciales aquí. El inicio de sesión automático completo requiere el Credential Provider V2 en desarrollo.",
         "step3.err_missing": "Introduce usuario y contraseña/PIN de Windows.",
         "step3.succ_saved": "✓ Credenciales guardadas y cifradas con DPAPI en Windows.",
         "step3.pin_warning": "⚠️ El PIN de Windows Hello (4-6 dígitos) no es una contraseña. El desbloqueo automático de Windows requiere la contraseña real de tu cuenta.",
@@ -1212,6 +1220,9 @@ function setLanguage(lang) {
     // Trigger re-render of dynamic elements if they exist
     if (typeof updateThresholdMarkers === "function") {
         updateThresholdMarkers();
+    }
+    if (typeof refreshUpdateBannerLanguage === "function") {
+        refreshUpdateBannerLanguage();
     }
 }
 

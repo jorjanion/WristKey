@@ -15,7 +15,7 @@
                 <img src="icon.png" alt="WristKey Logo" class="brand-logo" width="34" height="34">
                 <div class="brand-text">
                     <h1>WristKey</h1>
-                    <span class="version-tag">v0.5.5 Fluent</span>
+                    <span id="app-version-tag" class="version-tag">WristKey</span>
                 </div>
             </div>
 
@@ -67,7 +67,7 @@
                 <div class="update-banner-left">
                     <span class="update-badge" data-i18n="update.badge">UPDATE</span>
                     <div class="update-text">
-                        <strong><span data-i18n="update.title">New version available:</span> <span id="update-version-tag"></span>!</strong>
+                        <strong id="update-title-text"></strong>
                         <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;" data-i18n="update.desc">Performance improvements and bug fixes available for WristKey.</div>
                     </div>
                 </div>
@@ -150,7 +150,7 @@
                         <span style="font-size: 13.5px; font-weight: 500;"><span data-i18n="step2.tracked_label">Monitored device:</span> <strong id="cal-tracked-name" data-i18n="step2.searching_watch">Searching for watch...</strong></span>
                         <span id="cal-tracked-mac" class="mac-pill"></span>
                     </div>
-                    <button class="btn btn-secondary btn-sm" onclick="goToStep(1)" data-i18n="step2.change_watch">Change watch</button>
+                    <button id="btn-cal-change-watch" class="btn btn-secondary btn-sm" data-i18n="step2.change_watch">Change watch</button>
                 </div>
 
                 <div class="calibration-display">
@@ -218,6 +218,13 @@
                         </div>
                     </div>
 
+                    <div class="vault-info-banner" style="border-color: rgba(255, 185, 0, 0.35); background: rgba(255, 185, 0, 0.08); margin-bottom: 16px;">
+                        <span class="icon">ℹ️</span>
+                        <div data-i18n="step3.experimental_note">
+                            <strong>Optional / In development:</strong> Auto-lock and screen wake work without saving credentials here. Full hands-free sign-in requires the upcoming Windows Credential Provider V2.
+                        </div>
+                    </div>
+
                     <div class="form-group">
                         <label for="vault-domain" data-i18n="step3.lbl_domain">Domain or Computer ('.' for local)</label>
                         <input type="text" id="vault-domain" class="text-input" value=".">
@@ -227,7 +234,6 @@
                         <label for="vault-username" data-i18n="step3.lbl_user">Windows Username</label>
                         <input type="text" id="vault-username" class="text-input" placeholder="e.g. Jorge" data-i18n-ph="step3.ph_user">
                         <div id="vault-account-chips" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;"></div>
-                        <small id="vault-user-hint" style="color: var(--text-secondary); display: block; margin-top: 5px; font-size: 12px;"></small>
                     </div>
 
                     <div class="form-group">
@@ -240,6 +246,7 @@
                         <button id="btn-save-vault" class="btn btn-primary" data-i18n="step3.btn_save">Save in DPAPI Vault</button>
                         <button id="btn-test-vault" class="btn btn-secondary" data-i18n="step3.btn_test">Verify Encryption</button>
                         <button id="btn-test-logon" class="btn btn-secondary" data-i18n="step3.btn_test_logon">🔑 Test Windows Logon</button>
+                        <button id="btn-clear-vault" class="btn btn-secondary" data-i18n="step3.btn_clear">Clear Vault</button>
                     </div>
                     <div id="vault-feedback" class="feedback-text"></div>
                 </div>

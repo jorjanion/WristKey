@@ -11,16 +11,27 @@ async function invoke(cmd, args = {}) {
     throw new Error("Tauri API not available");
 }
 
+// Safe DOM helper: never inject untrusted strings through innerHTML
+function setFeedback(el, text, colorVar, bold = false) {
+    if (!el) return;
+    el.textContent = "";
+    const span = document.createElement("span");
+    if (colorVar) span.style.color = colorVar;
+    if (bold) span.style.fontWeight = "500";
+    span.textContent = String(text ?? "");
+    el.appendChild(span);
+}
+
 // Application State
 let currentStep = 1;
 let isScanning = true;
 let selectedMac = localStorage.getItem("wristkey_selected_mac") || null;
-let targetIrkHex = localStorage.getItem("wristkey_target_irk") || null;
+let targetIrkHex = null;
 let unlockThreshold = parseInt(localStorage.getItem("wristkey_unlock_thresh")) || -58;
 let lockThreshold = parseInt(localStorage.getItem("wristkey_lock_thresh")) || -80;
-let currentRssi = -58.0;
 let scanInterval = null;
-let isWorkstationLocked = false;
+let liveUpdateInterval = null;
+let latestUpdateInfo = null;
 let isSetupCompleted = localStorage.getItem("wristkey_setup_completed") === "true";
 let autoLockEnabled = localStorage.getItem("wristkey_auto_lock") !== "false";
 let autoUnlockEnabled = localStorage.getItem("wristkey_auto_unlock") !== "false";
@@ -46,6 +57,16 @@ async function syncEngineSettings() {
     } catch (_) {}
 }
 
+async function loadAppVersion() {
+    try {
+        const version = await invoke("get_app_version");
+        const tag = document.getElementById("app-version-tag");
+        if (tag && version) {
+            tag.textContent = `v${version} Fluent`;
+        }
+    } catch (_) {}
+}
+
 async function loadEngineSettings() {
     try {
         const s = await invoke("get_engine_settings");
@@ -63,8 +84,10 @@ async function loadEngineSettings() {
             }
             if (s.target_irk_hex) {
                 targetIrkHex = s.target_irk_hex;
-                localStorage.setItem("wristkey_target_irk", targetIrkHex);
             }
+            // Clear any legacy plaintext IRK from localStorage
+            localStorage.removeItem("wristkey_target_irk");
+
             const inputIrk = document.getElementById("input-irk");
             if (inputIrk && targetIrkHex) {
                 inputIrk.value = targetIrkHex;
@@ -109,73 +132,57 @@ document.addEventListener("DOMContentLoaded", () => {
     initVaultHandlers();
     initDashboardHandlers();
     initQuickLock();
+    loadAppVersion();
     loadEngineSettings();
 
-    // If configuration was previously completed, jump directly to the live Dashboard!
+    // If configuration was previously completed, jump directly to the live Dashboard
     if (isSetupCompleted) {
         goToStep(4);
     }
 
-    // Start live device polling and status updates immediately (instant startup)
+    // Start live device polling and status updates
     startLiveScannerPolling();
     startLiveUpdates();
 
-    // Check for updates silently in the background 3 seconds after launch
+    // Pause unnecessary WebView polling while hidden in system tray
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && isScanning) {
+            pollDiscoveredDevicesOnce();
+            pollLiveProximityOnce();
+        }
+    });
+
+    // Check for updates silently in the background via Rust backend
     setTimeout(checkForUpdates, 3000);
 });
 
-// Auto-Updater (Silently checks GitHub releases via native fetch; zero process spawns, no CMD window, instant startup)
 async function checkForUpdates() {
     try {
-        const response = await fetch("https://api.github.com/repos/jorjanion/WristKey/releases/latest", {
-            headers: { "Accept": "application/vnd.github.v3+json" }
-        });
-        if (response.ok) {
-            const release = await response.json();
-            const currentVersion = "0.5.5";
-            const tag = release.tag_name || "";
-            const latestClean = tag.replace(/^v/, "");
-
-            if (latestClean && latestClean !== currentVersion) {
-                let downloadUrl = "";
-                if (Array.isArray(release.assets)) {
-                    for (const asset of release.assets) {
-                        if (asset.name && asset.name.endsWith(".exe")) {
-                            downloadUrl = asset.browser_download_url;
-                            break;
-                        }
-                    }
-                }
-
-                if (downloadUrl) {
-                    showUpdateBanner({
-                        current_version: currentVersion,
-                        latest_version: tag,
-                        download_url: downloadUrl,
-                        release_notes: release.body || ""
-                    });
-                }
-                return;
-            }
+        const update = await invoke("check_for_updates");
+        if (update && update.download_url) {
+            showUpdateBanner(update);
         }
-    } catch (_) {
-        // Fallback to background invoke completely silently
-        try {
-            const update = await invoke("check_for_updates");
-            if (update) showUpdateBanner(update);
-        } catch (_) {}
+    } catch (_) {}
+}
+
+function refreshUpdateBannerLanguage() {
+    if (!latestUpdateInfo) return;
+    const titleEl = document.getElementById("update-title-text");
+    if (titleEl) {
+        titleEl.textContent = t("update.title", { version: latestUpdateInfo.latest_version });
     }
 }
 
 function showUpdateBanner(update) {
+    latestUpdateInfo = update;
     const banner = document.getElementById("update-banner");
-    const versionTag = document.getElementById("update-version-tag");
+    const titleEl = document.getElementById("update-title-text");
     const btnUpdate = document.getElementById("btn-update-now");
     const btnDismiss = document.getElementById("btn-dismiss-update");
 
-    if (!banner || !versionTag) return;
+    if (!banner || !titleEl) return;
 
-    versionTag.textContent = update.latest_version;
+    titleEl.textContent = t("update.title", { version: update.latest_version });
     banner.style.display = "flex";
 
     btnUpdate.onclick = async () => {
@@ -184,7 +191,7 @@ function showUpdateBanner(update) {
         try {
             await invoke("download_and_install_update", { downloadUrl: update.download_url });
         } catch (err) {
-            alert("Error: " + err);
+            alert("Error: " + String(err));
             btnUpdate.disabled = false;
             btnUpdate.textContent = t("update.retry");
         }
@@ -264,6 +271,7 @@ function initNavigation() {
     const navItems = document.querySelectorAll(".nav-item");
     const nextButtons = document.querySelectorAll(".btn-next");
     const prevButtons = document.querySelectorAll(".btn-prev");
+    const btnChangeWatch = document.getElementById("btn-cal-change-watch");
 
     navItems.forEach(btn => {
         btn.addEventListener("click", () => {
@@ -285,6 +293,10 @@ function initNavigation() {
             goToStep(prev);
         });
     });
+
+    if (btnChangeWatch) {
+        btnChangeWatch.addEventListener("click", () => goToStep(1));
+    }
 }
 
 function goToStep(step) {
@@ -326,18 +338,36 @@ function initScannerControls() {
     });
 }
 
+async function pollDiscoveredDevicesOnce() {
+    if (!isScanning || document.hidden) return;
+    try {
+        const devices = await invoke("get_discovered_devices");
+        renderDiscoveredDevices(devices);
+    } catch (_) {
+        // Scanner starting or web fallback
+    }
+}
+
 function startLiveScannerPolling() {
     if (scanInterval) clearInterval(scanInterval);
+    scanInterval = setInterval(pollDiscoveredDevicesOnce, 700);
+}
 
-    scanInterval = setInterval(async () => {
-        if (!isScanning) return;
-        try {
-            const devices = await invoke("get_discovered_devices");
-            renderDiscoveredDevices(devices);
-        } catch (_) {
-            // Scanner starting or web fallback
-        }
-    }, 700);
+function buildEmptyStateNode() {
+    const wrapper = document.createElement("div");
+    wrapper.className = "empty-state";
+
+    const title = document.createElement("div");
+    title.style.cssText = "font-size: 14px; font-weight: 500; margin-bottom: 6px;";
+    title.textContent = t("step1.empty_title");
+
+    const desc = document.createElement("div");
+    desc.style.cssText = "font-size: 12px; color: var(--text-secondary); max-width: 440px; margin: 0 auto; line-height: 1.6;";
+    desc.textContent = t("step1.empty_desc");
+
+    wrapper.appendChild(title);
+    wrapper.appendChild(desc);
+    return wrapper;
 }
 
 function renderDiscoveredDevices(devices) {
@@ -345,14 +375,8 @@ function renderDiscoveredDevices(devices) {
     if (!list) return;
 
     if (!devices || devices.length === 0) {
-        list.innerHTML = `
-            <div class="empty-state">
-                <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;">${t("step1.empty_title")}</div>
-                <div style="font-size: 12px; color: var(--text-secondary); max-width: 440px; margin: 0 auto; line-height: 1.6;">
-                    ${t("step1.empty_desc")}
-                </div>
-            </div>
-        `;
+        list.textContent = "";
+        list.appendChild(buildEmptyStateNode());
         return;
     }
 
@@ -362,12 +386,10 @@ function renderDiscoveredDevices(devices) {
     const irkMatch = devices.find(d => d.irk_matched);
     if (irkMatch && selectedMac !== irkMatch.mac) {
         selectedMac = irkMatch.mac;
-        currentRssi = irkMatch.rssi;
         localStorage.setItem("wristkey_selected_mac", selectedMac);
         syncEngineSettings();
     } else if (!hasIrkConfigured && !selectedMac) {
         selectedMac = devices[0].mac;
-        currentRssi = devices[0].rssi;
         localStorage.setItem("wristkey_selected_mac", selectedMac);
         syncEngineSettings();
     }
@@ -401,7 +423,8 @@ function renderDiscoveredDevices(devices) {
         const signal = getHumanSignal(dev.rssi);
         const isClosestWatch = idx === 0;
 
-        let item = list.querySelector(`.device-item[data-mac="${dev.mac}"]`);
+        let item = Array.from(list.querySelectorAll(".device-item"))
+            .find(el => el.getAttribute("data-mac") === dev.mac);
         if (!item) {
             item = document.createElement("div");
             item.setAttribute("data-mac", dev.mac);
@@ -409,7 +432,6 @@ function renderDiscoveredDevices(devices) {
                 document.querySelectorAll(".device-item").forEach(el => el.classList.remove("selected"));
                 item.classList.add("selected");
                 selectedMac = dev.mac;
-                currentRssi = dev.rssi;
                 localStorage.setItem("wristkey_selected_mac", selectedMac);
                 syncEngineSettings();
             });
@@ -418,13 +440,6 @@ function renderDiscoveredDevices(devices) {
         const isSelected = hasIrkConfigured ? dev.irk_matched : selectedMac === dev.mac;
         item.className = `device-item ${isSelected ? "selected" : ""} ${!hasIrkConfigured && isClosestWatch ? "is-closest" : ""}`;
         item.style.opacity = hasIrkConfigured && !dev.irk_matched ? "0.6" : "";
-
-        let badgeHtml = "";
-        if (dev.irk_matched) {
-            badgeHtml = `<span class="badge-closest" style="background: var(--success); color: #000;">${t("step1.badge_irk_verified")}</span>`;
-        } else if (!hasIrkConfigured && isClosestWatch && dev.is_confirmed_watch && dev.on_wrist) {
-            badgeHtml = `<span class="badge-closest">${t("step1.badge_your_watch")}</span>`;
-        }
 
         let statusDesc = "";
         if (dev.irk_matched && dev.on_wrist && dev.has_continuity_state === false) {
@@ -439,22 +454,57 @@ function renderDiscoveredDevices(devices) {
 
         const deviceIcon = dev.irk_matched || dev.is_confirmed_watch ? "⌚" : "📱";
 
-        item.innerHTML = `
-            <div>
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
-                    <span class="badge-watch">${deviceIcon} ${formatDeviceDisplayName(dev)}</span>
-                    ${badgeHtml}
-                </div>
-                <div style="font-size: 11.5px; color: var(--text-secondary); font-family: monospace;">${dev.mac} · ${statusDesc}</div>
-            </div>
-            <div style="text-align: right;">
-                <div class="proximity-tag ${signal.colorClass}">
-                    <span>${signal.distance}</span>
-                </div>
-                <span class="signal-dbm-pill">${signal.quality} · ${dev.rssi} dBm</span>
-            </div>
-        `;
+        // Build item DOM safely using textContent only (prevents BLE LocalName XSS)
+        item.textContent = "";
 
+        const leftCol = document.createElement("div");
+        const headerRow = document.createElement("div");
+        headerRow.style.cssText = "display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;";
+
+        const nameBadge = document.createElement("span");
+        nameBadge.className = "badge-watch";
+        nameBadge.textContent = `${deviceIcon} ${formatDeviceDisplayName(dev)}`;
+        headerRow.appendChild(nameBadge);
+
+        if (dev.irk_matched) {
+            const irkBadge = document.createElement("span");
+            irkBadge.className = "badge-closest";
+            irkBadge.style.background = "var(--success)";
+            irkBadge.style.color = "#000";
+            irkBadge.textContent = t("step1.badge_irk_verified");
+            headerRow.appendChild(irkBadge);
+        } else if (!hasIrkConfigured && isClosestWatch && dev.is_confirmed_watch && dev.on_wrist) {
+            const closestBadge = document.createElement("span");
+            closestBadge.className = "badge-closest";
+            closestBadge.textContent = t("step1.badge_your_watch");
+            headerRow.appendChild(closestBadge);
+        }
+
+        const subRow = document.createElement("div");
+        subRow.style.cssText = "font-size: 11.5px; color: var(--text-secondary); font-family: monospace;";
+        subRow.textContent = `${dev.mac} · ${statusDesc}`;
+
+        leftCol.appendChild(headerRow);
+        leftCol.appendChild(subRow);
+
+        const rightCol = document.createElement("div");
+        rightCol.style.textAlign = "right";
+
+        const proxTag = document.createElement("div");
+        proxTag.className = `proximity-tag ${signal.colorClass}`;
+        const proxSpan = document.createElement("span");
+        proxSpan.textContent = signal.distance;
+        proxTag.appendChild(proxSpan);
+
+        const rssiPill = document.createElement("span");
+        rssiPill.className = "signal-dbm-pill";
+        rssiPill.textContent = `${signal.quality} · ${dev.rssi} dBm`;
+
+        rightCol.appendChild(proxTag);
+        rightCol.appendChild(rssiPill);
+
+        item.appendChild(leftCol);
+        item.appendChild(rightCol);
         list.appendChild(item);
     });
 }
@@ -477,15 +527,11 @@ function initIrkControls() {
             try {
                 await invoke("verify_irk", { irk: raw });
                 targetIrkHex = raw;
-                localStorage.setItem("wristkey_target_irk", targetIrkHex);
+                localStorage.removeItem("wristkey_target_irk");
                 await syncEngineSettings();
-                if (feedback) {
-                    feedback.innerHTML = `<span style="color: var(--success);">${t("step1.irk_saved")}</span>`;
-                }
+                setFeedback(feedback, t("step1.irk_saved"), "var(--success)");
             } catch (err) {
-                if (feedback) {
-                    feedback.innerHTML = `<span style="color: var(--danger);">${t("step1.irk_invalid", { err })}</span>`;
-                }
+                setFeedback(feedback, t("step1.irk_invalid", { err: String(err) }), "var(--danger)");
             }
         });
     }
@@ -496,27 +542,21 @@ function initIrkControls() {
             localStorage.removeItem("wristkey_target_irk");
             if (inputIrk) inputIrk.value = "";
             await syncEngineSettings();
-            if (feedback) {
-                feedback.innerHTML = `<span style="color: var(--text-secondary);">${t("step1.irk_cleared")}</span>`;
-            }
+            setFeedback(feedback, t("step1.irk_cleared"), "var(--text-secondary)");
         });
     }
 
     if (btnReadRegistry) {
         btnReadRegistry.addEventListener("click", async () => {
-            if (regList) regList.innerHTML = "";
+            if (regList) regList.textContent = "";
             try {
                 const keys = await invoke("query_registry_keys");
                 const irkKeys = Array.isArray(keys) ? keys.filter(k => k.irk_hex) : [];
                 if (irkKeys.length === 0) {
-                    if (feedback) {
-                        feedback.innerHTML = `<span style="color: var(--text-secondary);">${t("step1.irk_none_found")}</span>`;
-                    }
+                    setFeedback(feedback, t("step1.irk_none_found"), "var(--text-secondary)");
                     return;
                 }
-                if (feedback) {
-                    feedback.innerHTML = `<span style="color: var(--success);">${t("step1.irk_found_count", { count: irkKeys.length })}</span>`;
-                }
+                setFeedback(feedback, t("step1.irk_found_count", { count: irkKeys.length }), "var(--success)");
                 if (regList) {
                     irkKeys.forEach(k => {
                         const chip = document.createElement("button");
@@ -540,7 +580,7 @@ function initIrkControls() {
                 const isAccessDenied = errText.toLowerCase().includes("access denied");
                 if (feedback) {
                     if (!isAdmin) {
-                        feedback.innerHTML = `<span style="color: var(--warning);">${t("step1.irk_admin_needed")}</span> `;
+                        setFeedback(feedback, t("step1.irk_admin_needed") + " ", "var(--warning)");
                         const btnAdmin = document.createElement("button");
                         btnAdmin.type = "button";
                         btnAdmin.className = "btn btn-secondary btn-sm";
@@ -552,9 +592,9 @@ function initIrkControls() {
                         });
                         feedback.appendChild(btnAdmin);
                     } else if (isAccessDenied) {
-                        feedback.innerHTML = `<span style="color: var(--warning);">${t("step1.irk_system_needed")}</span>`;
+                        setFeedback(feedback, t("step1.irk_system_needed"), "var(--warning)");
                     } else {
-                        feedback.innerHTML = `<span style="color: var(--danger);">${err}</span>`;
+                        setFeedback(feedback, errText, "var(--danger)");
                     }
                 }
             }
@@ -638,8 +678,8 @@ function updateThresholdMarkers() {
 
     const lblLockZone = document.getElementById("dash-lbl-lock-zone");
     const lblUnlockZone = document.getElementById("dash-lbl-unlock-zone");
-    if (lblLockZone) lblLockZone.innerHTML = t("dash.lock_zone", { dbm: `<span id="dash-lbl-lock-thresh">${lockThreshold}</span>` });
-    if (lblUnlockZone) lblUnlockZone.innerHTML = t("dash.unlock_zone", { dbm: `<span id="dash-lbl-unlock-thresh">${unlockThreshold}</span>` });
+    if (lblLockZone) lblLockZone.textContent = t("dash.lock_zone", { dbm: lockThreshold });
+    if (lblUnlockZone) lblUnlockZone.textContent = t("dash.unlock_zone", { dbm: unlockThreshold });
 }
 
 // Step 3: Vault Handlers (DPAPI Credential Storage & Persistence)
@@ -651,15 +691,18 @@ async function loadVaultCredentials() {
     const passwordInput = document.getElementById("vault-password");
     const vaultFeedback = document.getElementById("vault-feedback");
 
-    // 1. Try loading existing saved credentials from the DPAPI vault
+    // 1. Check metadata of existing saved credentials without exposing plaintext password to WebView
     try {
-        const creds = await invoke("test_vault");
-        if (creds && creds.username) {
-            if (domainInput) domainInput.value = creds.domain || ".";
-            if (usernameInput) usernameInput.value = creds.username;
-            if (passwordInput && creds.password) passwordInput.value = creds.password;
+        const status = await invoke("test_vault");
+        if (status && status.username) {
+            if (domainInput) domainInput.value = status.domain || ".";
+            if (usernameInput) usernameInput.value = status.username;
+            if (passwordInput) {
+                passwordInput.value = "";
+                passwordInput.placeholder = t("step3.ph_pass_saved", { len: status.password_len || 0 });
+            }
             if (vaultFeedback && !vaultFeedback.textContent) {
-                vaultFeedback.innerHTML = `<span style="color: var(--success); font-size: 12.5px;">${t("step3.succ_loaded")}</span>`;
+                setFeedback(vaultFeedback, t("step3.succ_loaded"), "var(--success)");
             }
             vaultCredentialsLoaded = true;
         }
@@ -671,9 +714,8 @@ async function loadVaultCredentials() {
         const chipsContainer = document.getElementById("vault-account-chips");
 
         if (chipsContainer) {
-            chipsContainer.innerHTML = "";
+            chipsContainer.textContent = "";
 
-            // Chip: Local Account
             if (info && info.username) {
                 const localChip = document.createElement("button");
                 localChip.type = "button";
@@ -681,7 +723,7 @@ async function loadVaultCredentials() {
                 localChip.style.fontSize = "11.5px";
                 localChip.style.padding = "4px 10px";
                 localChip.style.borderRadius = "14px";
-                localChip.innerHTML = `💻 ${t("step3.chip_local", { user: info.username })}`;
+                localChip.textContent = `💻 ${t("step3.chip_local", { user: info.username })}`;
                 localChip.addEventListener("click", () => {
                     if (domainInput) domainInput.value = ".";
                     if (usernameInput) usernameInput.value = info.username;
@@ -689,7 +731,6 @@ async function loadVaultCredentials() {
                 chipsContainer.appendChild(localChip);
             }
 
-            // Chip: Microsoft Account (if detected)
             if (info && info.msa_email) {
                 const msaChip = document.createElement("button");
                 msaChip.type = "button";
@@ -697,7 +738,7 @@ async function loadVaultCredentials() {
                 msaChip.style.fontSize = "11.5px";
                 msaChip.style.padding = "4px 10px";
                 msaChip.style.borderRadius = "14px";
-                msaChip.innerHTML = `☁️ ${t("step3.chip_msa", { email: info.msa_email })}`;
+                msaChip.textContent = `☁️ ${t("step3.chip_msa", { email: info.msa_email })}`;
                 msaChip.addEventListener("click", () => {
                     if (domainInput) domainInput.value = "MicrosoftAccount";
                     if (usernameInput) usernameInput.value = info.msa_email;
@@ -723,30 +764,33 @@ function initVaultHandlers() {
     const btnSaveVault = document.getElementById("btn-save-vault");
     const btnTestVault = document.getElementById("btn-test-vault");
     const btnTestLogon = document.getElementById("btn-test-logon");
+    const btnClearVault = document.getElementById("btn-clear-vault");
     const vaultFeedback = document.getElementById("vault-feedback");
 
-    // Preload credentials on initialization
     loadVaultCredentials();
 
     if (btnSaveVault) {
         btnSaveVault.addEventListener("click", async () => {
             const domain = document.getElementById("vault-domain").value.trim() || ".";
             const username = document.getElementById("vault-username").value.trim();
-            const password = document.getElementById("vault-password").value;
+            const passwordInput = document.getElementById("vault-password");
+            const password = passwordInput.value;
 
             if (!username || !password) {
-                vaultFeedback.innerHTML = `<span style="color: var(--danger)">${t("step3.err_missing")}</span>`;
+                setFeedback(vaultFeedback, t("step3.err_missing"), "var(--danger)");
                 return;
             }
 
             try {
                 await invoke("save_credentials", { domain, username, password });
+                passwordInput.value = "";
+                passwordInput.placeholder = t("step3.ph_pass_saved", { len: password.length });
                 localStorage.setItem("wristkey_setup_completed", "true");
                 isSetupCompleted = true;
                 vaultCredentialsLoaded = true;
-                vaultFeedback.innerHTML = `<span style="color: var(--success)">${t("step3.succ_saved")}</span>`;
+                setFeedback(vaultFeedback, t("step3.succ_saved"), "var(--success)");
             } catch (err) {
-                vaultFeedback.innerHTML = `<span style="color: var(--danger)">${err}</span>`;
+                setFeedback(vaultFeedback, String(err), "var(--danger)");
             }
         });
     }
@@ -757,9 +801,30 @@ function initVaultHandlers() {
                 const res = await invoke("test_vault");
                 localStorage.setItem("wristkey_setup_completed", "true");
                 isSetupCompleted = true;
-                vaultFeedback.innerHTML = `<span style="color: var(--success)">${t("step3.succ_test", { user: res.username, domain: res.domain })}</span>`;
+                setFeedback(
+                    vaultFeedback,
+                    t("step3.succ_test", { user: res.username, domain: res.domain }),
+                    "var(--success)"
+                );
             } catch (err) {
-                vaultFeedback.innerHTML = `<span style="color: var(--danger)">${t("step3.err_test", { err })}</span>`;
+                setFeedback(vaultFeedback, t("step3.err_test", { err: String(err) }), "var(--danger)");
+            }
+        });
+    }
+
+    if (btnClearVault) {
+        btnClearVault.addEventListener("click", async () => {
+            try {
+                await invoke("clear_credentials");
+                const passwordInput = document.getElementById("vault-password");
+                if (passwordInput) {
+                    passwordInput.value = "";
+                    passwordInput.placeholder = t("step3.ph_pass");
+                }
+                vaultCredentialsLoaded = false;
+                setFeedback(vaultFeedback, t("step3.succ_cleared"), "var(--text-secondary)");
+            } catch (err) {
+                setFeedback(vaultFeedback, String(err), "var(--danger)");
             }
         });
     }
@@ -773,22 +838,22 @@ function initVaultHandlers() {
             const password = document.getElementById("vault-password").value;
 
             if (!username || !password) {
-                vaultFeedback.innerHTML = `<span style="color: var(--danger)">${t("step3.err_missing")}</span>`;
+                setFeedback(vaultFeedback, t("step3.err_missing"), "var(--danger)");
                 return;
             }
 
-            vaultFeedback.innerHTML = `<span style="color: var(--text-secondary)">${t("step3.testing_logon")}</span>`;
+            setFeedback(vaultFeedback, t("step3.testing_logon"), "var(--text-secondary)");
             try {
                 const res = await invoke("test_windows_logon", { domain, user: username, pass: password });
                 if (res.success) {
-                    vaultFeedback.innerHTML = `<span style="color: var(--success); font-weight: 500;">✓ ${res.message}</span>`;
+                    setFeedback(vaultFeedback, `✓ ${res.message}`, "var(--success)", true);
                     if (res.suggested_domain && domainInput) domainInput.value = res.suggested_domain;
                     if (res.suggested_username && usernameInput) usernameInput.value = res.suggested_username;
                 } else {
-                    vaultFeedback.innerHTML = `<span style="color: var(--danger)">❌ ${res.message}</span>`;
+                    setFeedback(vaultFeedback, `❌ ${res.message}`, "var(--danger)");
                 }
             } catch (err) {
-                vaultFeedback.innerHTML = `<span style="color: var(--danger)">❌ ${err}</span>`;
+                setFeedback(vaultFeedback, `❌ ${String(err)}`, "var(--danger)");
             }
         });
     }
@@ -922,118 +987,120 @@ function initQuickLock() {
     }
 }
 
-// Step 2 & 4: Live Signal Updates (Steady, Smooth & Highly Accurate)
-function startLiveUpdates() {
-    setInterval(async () => {
-        if (!isScanning) return;
+async function pollLiveProximityOnce() {
+    if (!isScanning || document.hidden) return;
 
-        try {
-            const reading = await invoke("get_live_proximity", { mac: selectedMac });
-            if (reading) {
-                currentRssi = reading.rssi;
+    try {
+        const reading = await invoke("get_live_proximity", { mac: selectedMac });
+        if (reading) {
+            // Update Tracked Device Header
+            const elTrackedName = document.getElementById("cal-tracked-name");
+            const elTrackedMac = document.getElementById("cal-tracked-mac");
+            if (elTrackedName) elTrackedName.textContent = formatLiveDeviceName(reading);
+            if (elTrackedMac && reading.current_mac) elTrackedMac.textContent = reading.current_mac;
 
-                // Update Tracked Device Header
-                const elTrackedName = document.getElementById("cal-tracked-name");
-                const elTrackedMac = document.getElementById("cal-tracked-mac");
-                if (elTrackedName) elTrackedName.textContent = formatLiveDeviceName(reading);
-                if (elTrackedMac && reading.current_mac) elTrackedMac.textContent = reading.current_mac;
+            // Update Calibration Meter
+            const elRssi = document.getElementById("cal-rssi-value");
+            const elBar = document.getElementById("cal-meter-bar");
+            const elDist = document.getElementById("cal-dist-est");
+            const elState = document.getElementById("cal-state-tag");
 
-                // Update Calibration Meter
-                const elRssi = document.getElementById("cal-rssi-value");
-                const elBar = document.getElementById("cal-meter-bar");
-                const elDist = document.getElementById("cal-dist-est");
-                const elState = document.getElementById("cal-state-tag");
+            if (elRssi) elRssi.textContent = reading.rssi.toFixed(1);
+            if (elDist) elDist.textContent = `~${reading.distance_meters.toFixed(1)}m`;
 
-                if (elRssi) elRssi.textContent = reading.rssi.toFixed(1);
-                if (elDist) elDist.textContent = `~${reading.distance_meters.toFixed(1)}m`;
+            // Dynamic Percentage: maps -88 dBm (0%) to -42 dBm (100%)
+            const minRssi = -88;
+            const maxRssi = -42;
+            const pct = Math.min(100, Math.max(0, ((reading.rssi - minRssi) / (maxRssi - minRssi)) * 100));
+            if (elBar) elBar.style.width = `${pct}%`;
 
-                // Dynamic Percentage: maps -88 dBm (0%) to -42 dBm (100%)
-                const minRssi = -88;
-                const maxRssi = -42;
-                const pct = Math.min(100, Math.max(0, ((reading.rssi - minRssi) / (maxRssi - minRssi)) * 100));
-                if (elBar) elBar.style.width = `${pct}%`;
-
-                if (elState) {
-                    if (reading.is_lost || reading.rssi <= lockThreshold) {
-                        elState.textContent = t("step2.state_far");
-                        elState.className = "tag-far";
-                        elState.style.color = "var(--danger)";
-                    } else if (reading.rssi >= unlockThreshold) {
-                        elState.textContent = t("step2.state_near");
-                        elState.className = "tag-near";
-                        elState.style.color = "var(--success)";
-                    } else {
-                        elState.textContent = t("step2.state_mid");
-                        elState.className = "tag-mid";
-                        elState.style.color = "var(--warning)";
-                    }
-                }
-
-                // Update Dashboard Live Proximity View
-                const dashName = document.getElementById("dash-device-name");
-                const dashMac = document.getElementById("dash-mac-pill");
-                const dashRssiLive = document.getElementById("dash-rssi-live");
-                const dashDistMeters = document.getElementById("dash-dist-meters");
-                const dashMeterBar = document.getElementById("dash-meter-bar");
-                const dashZonePill = document.getElementById("dash-zone-pill");
-                const dashLiveStatus = document.getElementById("dash-live-status-text");
-                const dashLockVal = document.getElementById("dash-lock-val");
-                const dashUnlockVal = document.getElementById("dash-unlock-val");
-                const dashWrist = document.getElementById("dash-wrist-status");
-
-                if (dashName) dashName.textContent = formatLiveDeviceName(reading);
-                if (dashMac && reading.current_mac) dashMac.textContent = reading.current_mac;
-                if (dashRssiLive) dashRssiLive.textContent = reading.rssi.toFixed(1);
-                if (dashDistMeters) dashDistMeters.textContent = `~${reading.distance_meters.toFixed(1)} m`;
-                if (dashMeterBar) dashMeterBar.style.width = `${pct}%`;
-
-                if (dashLockVal) dashLockVal.textContent = `${lockThreshold} dBm`;
-                if (dashUnlockVal) dashUnlockVal.textContent = `${unlockThreshold} dBm`;
-
-                const humanSig = getHumanSignal(reading.rssi);
-                if (dashZonePill) {
-                    dashZonePill.className = `proximity-tag ${humanSig.colorClass}`;
-                    dashZonePill.innerHTML = `<span>${humanSig.distance}</span>`;
-                }
-
-                if (dashWrist) {
-                    if (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked && !reading.is_lost) {
-                        dashWrist.textContent = t("dash.val_wrist_unlocked");
-                        dashWrist.className = "dash-val green";
-                        dashWrist.style.color = "";
-                    } else if (reading.is_confirmed_watch && reading.explicitly_off_wrist) {
-                        dashWrist.textContent = t("dash.val_wrist_off");
-                        dashWrist.className = "dash-val";
-                        dashWrist.style.color = "var(--danger)";
-                    } else if (reading.is_confirmed_watch && !reading.is_lost) {
-                        dashWrist.textContent = t("dash.val_wrist_idle");
-                        dashWrist.className = "dash-val";
-                        dashWrist.style.color = "var(--warning)";
-                    } else {
-                        dashWrist.textContent = t("dash.searching_watch");
-                        dashWrist.className = "dash-val";
-                        dashWrist.style.color = "";
-                    }
-                }
-
-                if (dashLiveStatus) {
-                    if (reading.is_lost || reading.rssi <= lockThreshold) {
-                        dashLiveStatus.textContent = t("step2.state_far");
-                        dashLiveStatus.style.color = "var(--danger)";
-                        if (dashMeterBar) dashMeterBar.style.background = "var(--danger)";
-                        isWorkstationLocked = true;
-                    } else if (reading.rssi >= unlockThreshold) {
-                        dashLiveStatus.textContent = t("step2.state_near");
-                        dashLiveStatus.style.color = "var(--success)";
-                        if (dashMeterBar) dashMeterBar.style.background = "";
-                        isWorkstationLocked = false;
-                    } else {
-                        dashLiveStatus.textContent = t("step2.state_mid");
-                        dashLiveStatus.style.color = "var(--warning)";
-                        if (dashMeterBar) dashMeterBar.style.background = "";
-                    }
+            if (elState) {
+                if (reading.is_lost || reading.rssi <= lockThreshold) {
+                    elState.textContent = t("step2.state_far");
+                    elState.className = "tag-far";
+                    elState.style.color = "var(--danger)";
+                } else if (reading.rssi >= unlockThreshold) {
+                    elState.textContent = t("step2.state_near");
+                    elState.className = "tag-near";
+                    elState.style.color = "var(--success)";
+                } else {
+                    elState.textContent = t("step2.state_mid");
+                    elState.className = "tag-mid";
+                    elState.style.color = "var(--warning)";
                 }
             }
-        } catch (_) {}
-    }, 400);
+
+            // Update Dashboard Live Proximity View
+            const dashName = document.getElementById("dash-device-name");
+            const dashMac = document.getElementById("dash-mac-pill");
+            const dashRssiLive = document.getElementById("dash-rssi-live");
+            const dashDistMeters = document.getElementById("dash-dist-meters");
+            const dashMeterBar = document.getElementById("dash-meter-bar");
+            const dashZonePill = document.getElementById("dash-zone-pill");
+            const dashLiveStatus = document.getElementById("dash-live-status-text");
+            const dashLockVal = document.getElementById("dash-lock-val");
+            const dashUnlockVal = document.getElementById("dash-unlock-val");
+            const dashWrist = document.getElementById("dash-wrist-status");
+
+            if (dashName) dashName.textContent = formatLiveDeviceName(reading);
+            if (dashMac && reading.current_mac) dashMac.textContent = reading.current_mac;
+            if (dashRssiLive) dashRssiLive.textContent = reading.rssi.toFixed(1);
+            if (dashDistMeters) dashDistMeters.textContent = `~${reading.distance_meters.toFixed(1)} m`;
+            if (dashMeterBar) dashMeterBar.style.width = `${pct}%`;
+
+            if (dashLockVal) dashLockVal.textContent = `${lockThreshold} dBm`;
+            if (dashUnlockVal) dashUnlockVal.textContent = `${unlockThreshold} dBm`;
+
+            const humanSig = getHumanSignal(reading.rssi);
+            if (dashZonePill) {
+                dashZonePill.className = `proximity-tag ${humanSig.colorClass}`;
+                dashZonePill.textContent = "";
+                const zoneSpan = document.createElement("span");
+                zoneSpan.textContent = humanSig.distance;
+                dashZonePill.appendChild(zoneSpan);
+            }
+
+            if (dashWrist) {
+                if (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked && !reading.is_lost) {
+                    dashWrist.textContent = t("dash.val_wrist_unlocked");
+                    dashWrist.className = "dash-val green";
+                    dashWrist.style.color = "";
+                } else if (reading.is_confirmed_watch && reading.explicitly_off_wrist) {
+                    dashWrist.textContent = t("dash.val_wrist_off");
+                    dashWrist.className = "dash-val";
+                    dashWrist.style.color = "var(--danger)";
+                } else if (reading.is_confirmed_watch && !reading.is_lost) {
+                    dashWrist.textContent = t("dash.val_wrist_idle");
+                    dashWrist.className = "dash-val";
+                    dashWrist.style.color = "var(--warning)";
+                } else {
+                    dashWrist.textContent = t("dash.searching_watch");
+                    dashWrist.className = "dash-val";
+                    dashWrist.style.color = "";
+                }
+            }
+
+            if (dashLiveStatus) {
+                if (reading.is_lost || reading.rssi <= lockThreshold) {
+                    dashLiveStatus.textContent = t("step2.state_far");
+                    dashLiveStatus.style.color = "var(--danger)";
+                    if (dashMeterBar) dashMeterBar.style.background = "var(--danger)";
+                } else if (reading.rssi >= unlockThreshold) {
+                    dashLiveStatus.textContent = t("step2.state_near");
+                    dashLiveStatus.style.color = "var(--success)";
+                    if (dashMeterBar) dashMeterBar.style.background = "";
+                } else {
+                    dashLiveStatus.textContent = t("step2.state_mid");
+                    dashLiveStatus.style.color = "var(--warning)";
+                    if (dashMeterBar) dashMeterBar.style.background = "";
+                }
+            }
+        }
+    } catch (_) {}
+}
+
+// Step 2 & 4: Live Signal Updates
+function startLiveUpdates() {
+    if (liveUpdateInterval) clearInterval(liveUpdateInterval);
+    liveUpdateInterval = setInterval(pollLiveProximityOnce, 400);
 }
