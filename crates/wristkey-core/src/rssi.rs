@@ -147,14 +147,14 @@ impl RssiTracker {
         self.state == ProximityState::Near
     }
 
-    /// Approximate distance in meters using the standard Log-Distance Path Loss model.
-    /// Assumes reference RSSI at 1m is -59 dBm and path-loss exponent is 2.5.
+    /// Approximate distance in meters using the Log-Distance Path Loss model.
+    /// Unified with the UI calibration curve: reference RSSI at 1m is -58 dBm, path-loss exponent n = 2.4.
     pub fn estimated_distance_meters(&self) -> Option<f64> {
         self.smoothed_rssi.map(|rssi| {
-            let measured_power = -59.0;
-            let n = 2.5;
+            let measured_power = -58.0;
+            let n = 2.4;
             let ratio = (measured_power - rssi) / (10.0 * n);
-            10.0_f64.powf(ratio)
+            10.0_f64.powf(ratio).clamp(0.3, 8.0)
         })
     }
 }

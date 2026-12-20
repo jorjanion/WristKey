@@ -1,6 +1,11 @@
-use crate::continuity::{AppleContinuityFrame, APPLE_COMPANY_ID, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO};
+use crate::continuity::{
+    AppleContinuityFrame, APPLE_COMPANY_ID, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO,
+};
+pub use crossbeam_channel::RecvTimeoutError;
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use thiserror::Error;
 
@@ -12,6 +17,13 @@ pub enum ScannerError {
     AlreadyRunning,
     #[error("Platform not supported for BLE scanning")]
     UnsupportedPlatform,
+}
+
+/// Live health state of the Windows Bluetooth LE scanner.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScannerHealth {
+    pub active: bool,
+    pub error: Option<String>,
 }
 
 /// An advertisement packet received from Bluetooth Low Energy.
@@ -47,6 +59,8 @@ pub struct BleScanner {
     #[cfg(windows)]
     watcher: Option<windows::Devices::Bluetooth::Advertisement::BluetoothLEAdvertisementWatcher>,
     is_running: bool,
+    watcher_stopped: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for BleScanner {
@@ -62,6 +76,8 @@ impl BleScanner {
             #[cfg(windows)]
             watcher: None,
             is_running: false,
+            watcher_stopped: Arc::new(AtomicBool::new(false)),
+            last_error: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -70,6 +86,11 @@ impl BleScanner {
     pub fn start(&mut self) -> Result<Receiver<BleAdvertisementEvent>, ScannerError> {
         if self.is_running {
             return Err(ScannerError::AlreadyRunning);
+        }
+
+        self.watcher_stopped.store(false, Ordering::SeqCst);
+        if let Ok(mut err) = self.last_error.lock() {
+            *err = None;
         }
 
         let (sender, receiver) = unbounded::<BleAdvertisementEvent>();
@@ -92,7 +113,8 @@ impl BleScanner {
             let tx = sender;
             watcher
                 .Received(&TypedEventHandler::new(
-                    move |_sender, args: windows::core::Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+                    move |_sender,
+                          args: windows::core::Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
                         if let Some(args) = args.as_ref() {
                             let mac = args.BluetoothAddress().unwrap_or(0);
                             let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
@@ -117,12 +139,15 @@ impl BleScanner {
                                                         if let Ok(reader) =
                                                             DataReader::FromBuffer(&buffer)
                                                         {
-                                                            let len = buffer.Length().unwrap_or(0)
-                                                                as usize;
+                                                            let len =
+                                                                buffer.Length().unwrap_or(0)
+                                                                    as usize;
                                                             let mut raw = vec![0u8; len];
                                                             if reader.ReadBytes(&mut raw).is_ok() {
                                                                 if let Some(parsed) =
-                                                                    AppleContinuityFrame::parse(&raw)
+                                                                    AppleContinuityFrame::parse(
+                                                                        &raw,
+                                                                    )
                                                                 {
                                                                     debug!(
                                                                         "Apple BLE {:012X} [RSSI: {}] type=0x{:02X} action={:?} dev_class={:?} raw={:02X?}",
@@ -135,9 +160,12 @@ impl BleScanner {
                                                                     );
                                                                     let replace = apple_frame
                                                                         .as_ref()
-                                                                        .map_or(true, |current| {
-                                                                            section_priority(&parsed)
-                                                                                > section_priority(current)
+                                                                        .is_none_or(|current| {
+                                                                            section_priority(
+                                                                                &parsed,
+                                                                            ) > section_priority(
+                                                                                current,
+                                                                            )
                                                                         });
                                                                     if replace {
                                                                         apple_frame = Some(parsed);
@@ -167,6 +195,25 @@ impl BleScanner {
                     },
                 ))
                 .map_err(|e| ScannerError::WinRtError(e.to_string()))?;
+
+            let stopped_flag = self.watcher_stopped.clone();
+            let err_store = self.last_error.clone();
+            let _ = watcher.Stopped(&TypedEventHandler::new(
+                move |_sender,
+                      args: windows::core::Ref<BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
+                    stopped_flag.store(true, Ordering::SeqCst);
+                    let msg = args
+                        .as_ref()
+                        .and_then(|a| a.Error().ok())
+                        .map(|e| format!("Bluetooth LE scanner stopped ({:?}). Check that Bluetooth is enabled in Windows.", e))
+                        .unwrap_or_else(|| "Bluetooth LE scanner stopped.".to_string());
+                    warn!("{}", msg);
+                    if let Ok(mut guard) = err_store.lock() {
+                        *guard = Some(msg);
+                    }
+                    Ok(())
+                },
+            ));
 
             watcher
                 .Start()
@@ -208,7 +255,19 @@ impl BleScanner {
     }
 
     pub fn is_running(&self) -> bool {
-        self.is_running
+        self.is_running && !self.watcher_stopped.load(Ordering::SeqCst)
+    }
+
+    pub fn was_stopped_unexpectedly(&self) -> bool {
+        self.watcher_stopped.load(Ordering::SeqCst)
+    }
+
+    pub fn health(&self) -> ScannerHealth {
+        let error = self.last_error.lock().ok().and_then(|g| g.clone());
+        ScannerHealth {
+            active: self.is_running(),
+            error,
+        }
     }
 }
 

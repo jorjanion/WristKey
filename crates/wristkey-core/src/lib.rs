@@ -4,6 +4,7 @@ pub mod device;
 pub mod dpapi;
 pub mod ipc;
 pub mod lock;
+pub mod proximity;
 pub mod registry;
 pub mod rssi;
 pub mod sas;
@@ -21,11 +22,19 @@ pub use ipc::{
     send_ipc_request, IpcError, IpcRequest, IpcResponse, IpcServer, IpcWatchStatus,
     WRISTKEY_PIPE_NAME,
 };
-pub use lock::{lock_workstation, LockError};
+pub use lock::{
+    is_fullscreen_app_active, is_workstation_locked, lock_workstation, start_session_power_monitor,
+    system_resume_count, LockError,
+};
+pub use proximity::{
+    compare_watch_priority, estimate_distance_meters, resolve_non_continuity_irk_state,
+    resolve_watch_wrist_state, smooth_rssi, DiscoveredDevice, ProximityMonitor, ProximityReading,
+    TrackedDeviceEntry,
+};
 pub use registry::{is_elevated, read_paired_bluetooth_keys, PairedBluetoothKey, RegistryError};
 pub use rssi::{ProximityState, RssiTracker};
 pub use sas::LockScreenController;
-pub use scanner::{BleAdvertisementEvent, BleScanner, ScannerError};
+pub use scanner::{BleAdvertisementEvent, BleScanner, ScannerError, ScannerHealth};
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};

@@ -155,11 +155,13 @@ impl WatchPresenceManager {
             return true;
         }
 
-        // Case 2: Watch explicitly removed or locked while still transmitting nearby
+        // Case 2: Watch explicitly removed, on charger, or locked while still transmitting nearby
         if self.require_on_wrist {
             if let Some(ref frame) = self.last_frame {
-                if frame.is_locked {
-                    info!("Lock condition met: Apple Watch was locked by user or removed from wrist.");
+                if frame.is_locked || frame.is_explicitly_off_wrist() {
+                    info!(
+                        "Lock condition met: Apple Watch was locked by user, placed on charger, or removed from wrist."
+                    );
                     return true;
                 }
             }

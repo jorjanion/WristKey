@@ -6,7 +6,6 @@
 //!
 //! Specifically validates Apple Watch on-wrist optical state and proximity.
 
-pub const APPLE_MANUFACTURER_ID: u16 = 0x004C;
 pub const APPLE_COMPANY_ID: u16 = 0x004C;
 
 // Apple Continuity Message Types (byte 0 of payload)
@@ -101,7 +100,7 @@ impl AppleContinuityFrame {
                     }
                     let replace = best_frame
                         .as_ref()
-                        .map_or(true, |b| f.frame_priority() > b.frame_priority());
+                        .is_none_or(|b| f.frame_priority() > b.frame_priority());
                     if replace {
                         best_frame = Some(f);
                     }
@@ -117,7 +116,7 @@ impl AppleContinuityFrame {
                 }
                 let replace = best_frame
                     .as_ref()
-                    .map_or(true, |b| f.frame_priority() > b.frame_priority());
+                    .is_none_or(|b| f.frame_priority() > b.frame_priority());
                 if replace {
                     best_frame = Some(f);
                 }
@@ -345,14 +344,6 @@ impl AppleContinuityFrame {
             _ => false,
         }
     }
-
-    /// Returns true if this frame is confirmed to originate from an Apple Watch:
-    /// - Magic Switch frame (0x0B)
-    /// - Nearby Info (0x10) with On-Wrist action code (0x0A) or Auto-Unlock capability flags (0xC0)
-    /// Explicitly excludes iPhones, iPads, Macs, and AirPods.
-    pub fn is_apple_watch(&self) -> bool {
-        self.is_confirmed_apple_watch()
-    }
 }
 
 #[cfg(test)]
@@ -373,7 +364,7 @@ mod tests {
         assert!(frame.is_on_wrist);
         assert!(frame.is_on_wrist_and_unlocked);
         assert!(frame.auto_unlock_capable);
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
         assert_eq!(frame.auth_tag, Some(vec![0x11, 0x22, 0x33]));
     }
 
@@ -389,7 +380,7 @@ mod tests {
         assert!(!frame.is_on_wrist_and_unlocked);
         assert!(!frame.is_on_wrist);
         // It has auto_unlock_capable bit set, so it's recognized as an Apple Watch (locked)
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
     }
 
     #[test]
@@ -403,7 +394,7 @@ mod tests {
         assert!(!frame.is_locked);
         assert!(!frame.is_on_wrist);
         assert!(!frame.is_on_wrist_and_unlocked);
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
 
         // Action 0x1B (Recent Interaction with AutoUnlock capable flag set)
         let raw_interaction = vec![0x10, 0x05, 0x1B, 0x44, 0x11, 0x22, 0x33];
@@ -412,7 +403,7 @@ mod tests {
         assert!(!frame2.is_locked);
         assert!(frame2.is_on_wrist);
         assert!(frame2.is_on_wrist_and_unlocked);
-        assert!(frame2.is_apple_watch());
+        assert!(frame2.is_confirmed_apple_watch());
     }
 
     #[test]
@@ -424,7 +415,7 @@ mod tests {
         assert_eq!(frame.action_code, Some(ACTION_RECENT_INTERACTION));
         assert!(!frame.is_locked);
         assert!(!frame.is_confirmed_apple_watch());
-        assert!(!frame.is_apple_watch());
+        assert!(!frame.is_confirmed_apple_watch());
         assert!(frame.is_nearby_info_candidate());
     }
 
@@ -435,7 +426,7 @@ mod tests {
         let frame_video = AppleContinuityFrame::parse(&raw_video).expect("Must parse");
         assert_eq!(frame_video.action_code, Some(ACTION_SCREEN_ON_VIDEO));
         assert!(frame_video.is_primary_icloud);
-        assert!(!frame_video.is_apple_watch());
+        assert!(!frame_video.is_confirmed_apple_watch());
         assert!(!frame_video.is_confirmed_apple_watch());
 
         // iPhone phone call active (action code 0x0E)
@@ -443,14 +434,14 @@ mod tests {
         let frame_call = AppleContinuityFrame::parse(&raw_call).expect("Must parse");
         assert_eq!(frame_call.action_code, Some(ACTION_CALL_ACTIVE));
         assert!(frame_call.is_primary_icloud);
-        assert!(!frame_call.is_apple_watch());
+        assert!(!frame_call.is_confirmed_apple_watch());
         assert!(!frame_call.is_confirmed_apple_watch());
 
         // iPhone driving (action code 0x0D)
         let raw_driving = vec![0x10, 0x05, 0x1D, 0x04, 0x11, 0x22, 0x33];
         let frame_driving = AppleContinuityFrame::parse(&raw_driving).expect("Must parse");
         assert_eq!(frame_driving.action_code, Some(ACTION_DRIVING));
-        assert!(!frame_driving.is_apple_watch());
+        assert!(!frame_driving.is_confirmed_apple_watch());
     }
 
     #[test]
@@ -461,14 +452,14 @@ mod tests {
         assert_eq!(frame_handoff.message_type, TYPE_HANDOFF);
         assert!(!frame_handoff.is_on_wrist);
         assert!(!frame_handoff.is_confirmed_apple_watch());
-        assert!(!frame_handoff.is_apple_watch());
+        assert!(!frame_handoff.is_confirmed_apple_watch());
 
         // Proximity Pairing (0x07) from AirPods
         let raw_pairing = vec![0x07, 0x02, 0x01, 0x02];
         let frame_pairing = AppleContinuityFrame::parse(&raw_pairing).expect("Must parse");
         assert_eq!(frame_pairing.message_type, TYPE_PROXIMITY_PAIRING);
         assert!(!frame_pairing.is_on_wrist);
-        assert!(!frame_pairing.is_apple_watch());
+        assert!(!frame_pairing.is_confirmed_apple_watch());
         assert!(!frame_pairing.is_confirmed_apple_watch());
     }
 
@@ -478,7 +469,7 @@ mod tests {
         let raw_magic = vec![0x0B, 0x03, 0xC4, 0xB5, 0x3F];
         let frame = AppleContinuityFrame::parse(&raw_magic).expect("Must parse");
         assert_eq!(frame.message_type, TYPE_MAGIC_SWITCH);
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
         assert!(frame.is_on_wrist);
         assert!(frame.is_on_wrist_and_unlocked);
 
@@ -486,7 +477,7 @@ mod tests {
         let raw_magic_off = vec![0x0B, 0x03, 0xC4, 0xB5, 0x03];
         let frame_off = AppleContinuityFrame::parse(&raw_magic_off).expect("Must parse");
         assert_eq!(frame_off.message_type, TYPE_MAGIC_SWITCH);
-        assert!(frame_off.is_apple_watch());
+        assert!(frame_off.is_confirmed_apple_watch());
         assert!(!frame_off.is_on_wrist);
         assert!(!frame_off.is_on_wrist_and_unlocked);
     }
@@ -503,7 +494,7 @@ mod tests {
         assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
         assert_eq!(frame.action_code, Some(ACTION_WATCH_ON_WRIST_UNLOCKED));
         assert!(frame.is_on_wrist_and_unlocked);
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
     }
 
     #[test]
@@ -515,7 +506,7 @@ mod tests {
 
         assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
         assert!(frame.is_confirmed_apple_watch());
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
         assert!(frame.is_on_wrist);
         assert!(frame.is_on_wrist_and_unlocked);
         assert!(!frame.is_locked);
@@ -530,7 +521,7 @@ mod tests {
 
         assert_eq!(frame.message_type, TYPE_NEARBY_INFO);
         assert!(frame.is_confirmed_apple_watch());
-        assert!(frame.is_apple_watch());
+        assert!(frame.is_confirmed_apple_watch());
         // Must NOT be considered on-wrist while on the charger!
         assert!(!frame.is_on_wrist);
         assert!(!frame.is_on_wrist_and_unlocked);
