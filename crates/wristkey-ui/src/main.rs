@@ -1,10 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+mod autostart;
+mod updater;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,13 +60,7 @@ pub struct VaultStatusDto {
     pub password_len: usize,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
-pub struct UpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub download_url: String,
-    pub release_notes: String,
-}
+use updater::UpdateInfo;
 
 struct DeviceEntry {
     device: DiscoveredDeviceDto,
@@ -398,179 +389,20 @@ fn is_running_as_admin() -> bool {
 
 #[tauri::command]
 fn relaunch_as_admin() -> Result<(), String> {
-    if wristkey_core::registry::is_elevated() {
-        return Ok(());
-    }
-
-    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe_str = current_exe.to_string_lossy().to_string();
-
-    let mut cmd = std::process::Command::new("powershell.exe");
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let status = cmd
-        .args(&[
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str),
-        ])
-        .status()
-        .map_err(|e| format!("Error launching UAC prompt: {}", e))?;
-
-    if status.success() {
-        std::process::exit(0);
-    } else {
-        Err("El usuario canceló la elevación de permisos UAC".to_string())
-    }
+    autostart::relaunch_as_admin()
 }
 
 #[tauri::command]
 async fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let current_version = env!("CARGO_PKG_VERSION");
-
-        let mut cmd = std::process::Command::new("curl.exe");
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let output = cmd
-            .args(&[
-                "-s",
-                "-H",
-                "User-Agent: WristKey",
-                "--max-time",
-                "4",
-                "https://api.github.com/repos/jorjanion/WristKey/releases/latest",
-            ])
-            .output()
-            .map_err(|e| format!("Failed to check for updates: {}", e))?;
-
-        if !output.status.success() {
-            return Ok(None);
-        }
-
-        let body = String::from_utf8_lossy(&output.stdout);
-        let json: serde_json::Value = match serde_json::from_str(&body) {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
-
-        let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-        let latest_clean = tag.trim_start_matches('v');
-
-        if !latest_clean.is_empty() && latest_clean != current_version {
-            let mut download_url = json
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-
-            if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-                for asset in assets {
-                    if let Some(name) = asset.get("name").and_then(|v| v.as_str()) {
-                        if name.ends_with(".exe") {
-                            if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-                                download_url = url.to_string();
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            let notes = json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-
-            return Ok(Some(UpdateInfo {
-                current_version: current_version.to_string(),
-                latest_version: tag.to_string(),
-                download_url,
-                release_notes: notes,
-            }));
-        }
-
-        Ok(None)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(updater::check_for_updates_blocking)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn download_and_install_update(download_url: String) -> Result<(), String> {
-    if !download_url.starts_with("https://github.com/jorjanion/WristKey/releases/download/")
-        || !download_url.ends_with(".exe")
-    {
-        return Err("Invalid update installer URL".to_string());
-    }
-
     tauri::async_runtime::spawn_blocking(move || {
-        let temp_dir = std::env::temp_dir();
-        let target_exe = temp_dir.join("WristKey-Update.exe");
-        let target_path = target_exe.to_string_lossy().to_string();
-
-        let mut cmd = std::process::Command::new("curl.exe");
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let status = cmd
-            .args(&["-f", "-L", "-s", "-o", &target_path, &download_url])
-            .status()
-            .map_err(|e| format!("Failed to start update download: {}", e))?;
-
-        if !status.success() {
-            return Err("Failed to download update installer".to_string());
-        }
-
-        let meta = std::fs::metadata(&target_exe)
-            .map_err(|e| format!("Downloaded installer missing: {}", e))?;
-        if meta.len() < 100_000 {
-            let _ = std::fs::remove_file(&target_exe);
-            return Err("Downloaded installer is unexpectedly small".to_string());
-        }
-
-        let mut header = [0u8; 2];
-        {
-            use std::io::Read;
-            let mut file = std::fs::File::open(&target_exe)
-                .map_err(|e| format!("Failed to inspect downloaded installer: {}", e))?;
-            file.read_exact(&mut header)
-                .map_err(|e| format!("Failed to read installer header: {}", e))?;
-        }
-        if &header != b"MZ" {
-            let _ = std::fs::remove_file(&target_exe);
-            return Err("Downloaded file is not a valid Windows executable".to_string());
-        }
-
-        #[cfg(windows)]
-        {
-            let ps_script = format!(
-                "Wait-Process -Id {} -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; Start-Process -FilePath '{}'",
-                std::process::id(),
-                target_path.replace('\'', "''")
-            );
-            let mut run_cmd = std::process::Command::new("powershell.exe");
-            run_cmd.creation_flags(CREATE_NO_WINDOW);
-            run_cmd
-                .args(&[
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    &ps_script,
-                ])
-                .spawn()
-                .map_err(|e| format!("Failed to launch update installer: {}", e))?;
-        }
-        #[cfg(not(windows))]
-        {
-            std::process::Command::new(&target_exe)
-                .spawn()
-                .map_err(|e| format!("Failed to launch update installer: {}", e))?;
-        }
-
-        std::process::exit(0);
+        updater::download_and_install_update_blocking(download_url)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -629,78 +461,17 @@ fn test_workstation_lock() -> Result<(), String> {
 
 #[tauri::command]
 fn get_autostart_enabled() -> bool {
-    #[cfg(windows)]
-    {
-        use std::process::Command;
-        let mut cmd = Command::new("reg.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let output = cmd
-            .args(&["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WristKey"])
-            .output();
-        if let Ok(out) = output {
-            return out.status.success();
-        }
-    }
-    false
+    autostart::get_autostart_enabled()
 }
 
 #[tauri::command]
 fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::process::Command;
-        if enabled {
-            if let Ok(exe_path) = std::env::current_exe() {
-                let path_str = exe_path.to_string_lossy().to_string();
-                let start_minimized = ENGINE_SETTINGS
-                    .lock()
-                    .ok()
-                    .map(|s| s.start_minimized)
-                    .unwrap_or(false);
-                let run_value = if start_minimized {
-                    format!("\"{}\" --minimized", path_str)
-                } else {
-                    format!("\"{}\"", path_str)
-                };
-                let mut cmd = Command::new("reg.exe");
-                cmd.creation_flags(CREATE_NO_WINDOW);
-                let status = cmd
-                    .args(&[
-                        "add",
-                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                        "/v",
-                        "WristKey",
-                        "/t",
-                        "REG_SZ",
-                        "/d",
-                        &run_value,
-                        "/f",
-                    ])
-                    .status();
-                if let Ok(s) = status {
-                    if s.success() {
-                        return Ok(());
-                    }
-                }
-            }
-            return Err("Failed to register WristKey in Windows startup".to_string());
-        } else {
-            let mut cmd = Command::new("reg.exe");
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let _ = cmd
-                .args(&[
-                    "delete",
-                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                    "/v",
-                    "WristKey",
-                    "/f",
-                ])
-                .status();
-            return Ok(());
-        }
-    }
-    #[cfg(not(windows))]
-    Ok(())
+    let start_minimized = ENGINE_SETTINGS
+        .lock()
+        .ok()
+        .map(|s| s.start_minimized)
+        .unwrap_or(false);
+    autostart::set_autostart_enabled(enabled, start_minimized)
 }
 
 fn sync_autostart_path_if_enabled() {
@@ -1320,12 +1091,10 @@ fn start_ipc_server() {
 #[tauri::command]
 fn open_log_file() {
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let log_file = PathBuf::from(local_app_data).join("WristKey").join("wristkey.log");
-        if log_file.exists() {
-            let _ = std::process::Command::new("notepad.exe")
-                .arg(log_file)
-                .spawn();
-        }
+        let log_file = PathBuf::from(local_app_data)
+            .join("WristKey")
+            .join("wristkey.log");
+        autostart::open_file_in_default_app(&log_file);
     }
 }
 
