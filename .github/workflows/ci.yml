@@ -32,5 +32,8 @@ jobs:
       - name: Run Cargo Workspace Tests
         run: cargo test --workspace --verbose
 
+      - name: Check CLI & Credential Provider Standalone (No UI Feature Unification)
+        run: cargo check -p wristkey-cli -p wristkey-credprov
+
       - name: Check Optional Credential Provider IPC Feature
         run: cargo check -p wristkey-ui --features credprov-ipc
