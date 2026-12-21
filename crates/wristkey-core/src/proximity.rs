@@ -396,16 +396,19 @@ impl ProximityMonitor {
             || prev_action_label.as_deref() != Some(action_label.as_str())
         {
             log::info!(
-                "BLE Watch state [{}]: rssi={} dBm, confirmed={}, irk={}, continuity={}, on_wrist={}, frame='{}', action='{}', dev_class={:?}",
+                "BLE Watch state [{}]: rssi={} dBm, confirmed={}, irk={}, continuity={}, on_wrist={}, unlocked={}, off_wrist={}, frame='{}', action='{}', dev_class={:?}, raw={}",
                 mac_str,
                 event.rssi,
                 is_confirmed_watch,
                 irk_matched,
                 has_continuity_state,
                 on_wrist,
+                is_unlocked,
+                explicitly_off_wrist,
                 frame_desc,
                 action_label,
-                device_class
+                device_class,
+                raw_hex
             );
         }
 
