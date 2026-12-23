@@ -121,6 +121,7 @@ fn main() {
             commands::get_engine_settings,
             commands::update_engine_settings,
             commands::open_log_file,
+            commands::get_recent_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WristKey application");

@@ -1025,8 +1025,77 @@ function initQuickLock() {
     }
 
     const btnOpenLog = document.getElementById("btn-open-log");
+    const logModal = document.getElementById("log-modal");
+    const logContent = document.getElementById("log-modal-content");
+    const btnLogsClose = document.getElementById("btn-logs-close");
+    const btnLogsCopy = document.getElementById("btn-logs-copy");
+    const btnLogsOpenFile = document.getElementById("btn-logs-open-file");
+    let logRefreshInterval = null;
+
+    async function refreshLiveLogs() {
+        if (!logContent || !logModal || logModal.style.display === "none" || document.hidden) return;
+        try {
+            const lines = await invoke("get_recent_logs", { maxLines: 250 });
+            const nearBottom = logContent.scrollHeight - logContent.scrollTop - logContent.clientHeight < 48;
+            logContent.textContent = Array.isArray(lines) && lines.length > 0
+                ? lines.join("\n")
+                : t("logs.empty");
+            if (nearBottom) {
+                logContent.scrollTop = logContent.scrollHeight;
+            }
+        } catch (_) {}
+    }
+
+    function openLogModal() {
+        if (!logModal) return;
+        logModal.style.display = "flex";
+        refreshLiveLogs();
+        if (logContent) logContent.scrollTop = logContent.scrollHeight;
+        if (logRefreshInterval) clearInterval(logRefreshInterval);
+        logRefreshInterval = setInterval(refreshLiveLogs, 1000);
+    }
+
+    function closeLogModal() {
+        if (!logModal) return;
+        logModal.style.display = "none";
+        if (logRefreshInterval) {
+            clearInterval(logRefreshInterval);
+            logRefreshInterval = null;
+        }
+    }
+
     if (btnOpenLog) {
-        btnOpenLog.addEventListener("click", async () => {
+        btnOpenLog.addEventListener("click", openLogModal);
+    }
+
+    if (btnLogsClose) {
+        btnLogsClose.addEventListener("click", closeLogModal);
+    }
+
+    if (logModal) {
+        logModal.addEventListener("click", (e) => {
+            if (e.target === logModal) closeLogModal();
+        });
+    }
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && logModal && logModal.style.display !== "none") {
+            closeLogModal();
+        }
+    });
+
+    if (btnLogsCopy && logContent) {
+        btnLogsCopy.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(logContent.textContent || "");
+                btnLogsCopy.textContent = t("logs.copied");
+                setTimeout(() => { btnLogsCopy.textContent = t("logs.copy"); }, 1500);
+            } catch (_) {}
+        });
+    }
+
+    if (btnLogsOpenFile) {
+        btnLogsOpenFile.addEventListener("click", async () => {
             try {
                 await invoke("open_log_file");
             } catch (err) {

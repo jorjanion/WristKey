@@ -220,3 +220,46 @@ pub fn open_log_file() {
         autostart::open_file_in_default_app(&log_file);
     }
 }
+
+#[tauri::command]
+pub fn get_recent_logs(max_lines: Option<usize>) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const MAX_TAIL_BYTES: u64 = 64 * 1024;
+    let limit = max_lines.unwrap_or(200).clamp(1, 500);
+
+    let Ok(local_app_data) = std::env::var("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let log_file = PathBuf::from(local_app_data)
+        .join("WristKey")
+        .join("wristkey.log");
+
+    let Ok(mut file) = std::fs::File::open(log_file) else {
+        return Vec::new();
+    };
+
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+
+    let len = meta.len();
+    let start = len.saturating_sub(MAX_TAIL_BYTES);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    // Drop a potentially truncated first line if we seeked into the middle of the file
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(limit);
+    lines[skip..].iter().map(|l| (*l).to_string()).collect()
+}

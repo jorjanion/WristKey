@@ -12,6 +12,12 @@ const TRANSLATIONS = {
         "nav.quick_lock": "🔒 Test Lock (user32)",
         "nav.lang_label": "🌐 Language",
 
+        "logs.title": "Live Logs",
+        "logs.copy": "Copy",
+        "logs.copied": "Copied",
+        "logs.open_file": "Open file",
+        "logs.empty": "No log entries yet.",
+
         // Update Banner
         "update.badge": "UPDATE",
         "update.title": "New version available: {version}!",
@@ -199,6 +205,12 @@ const TRANSLATIONS = {
         "nav.step4": "Panel de Control",
         "nav.quick_lock": "🔒 Probar Bloqueo (user32)",
         "nav.lang_label": "🌐 Idioma",
+
+        "logs.title": "Logs en vivo",
+        "logs.copy": "Copiar",
+        "logs.copied": "Copiado",
+        "logs.open_file": "Abrir archivo",
+        "logs.empty": "Aún no hay entradas en el log.",
 
         "update.badge": "ACTUALIZACIÓN",
         "update.title": "¡Nueva versión disponible: {version}!",
