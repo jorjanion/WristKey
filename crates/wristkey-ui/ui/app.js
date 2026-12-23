@@ -1223,6 +1223,11 @@ async function pollLiveProximityOnce() {
                     dashWrist.className = "dash-val";
                     dashWrist.style.color = "var(--accent)";
                     if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_irk_only");
+                } else if (reading.irk_matched && reading.activity_reporting_disabled && !reading.is_lost) {
+                    dashWrist.textContent = t("dash.val_wrist_handoff_off");
+                    dashWrist.className = "dash-val";
+                    dashWrist.style.color = "var(--warning)";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_handoff_tip");
                 } else if (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked && !reading.is_lost) {
                     dashWrist.textContent = t("dash.val_wrist_unlocked");
                     dashWrist.className = "dash-val green";
