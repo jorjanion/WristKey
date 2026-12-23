@@ -27,9 +27,9 @@ pub use lock::{
     system_resume_count, LockError,
 };
 pub use proximity::{
-    compare_watch_priority, estimate_distance_meters, resolve_non_continuity_irk_state,
-    resolve_watch_wrist_state, smooth_rssi, DiscoveredDevice, ProximityMonitor, ProximityReading,
-    TrackedDeviceEntry,
+    compare_watch_priority, estimate_distance_meters, is_valid_rssi,
+    resolve_non_continuity_irk_state, resolve_watch_wrist_state, smooth_rssi, DiscoveredDevice,
+    ProximityMonitor, ProximityReading, TrackedDeviceEntry,
 };
 pub use registry::{is_elevated, read_paired_bluetooth_keys, PairedBluetoothKey, RegistryError};
 pub use rssi::{ProximityState, RssiTracker};

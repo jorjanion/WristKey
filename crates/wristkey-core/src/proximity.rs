@@ -64,6 +64,14 @@ pub fn compare_watch_priority(a: &DiscoveredDevice, b: &DiscoveredDevice) -> std
         .then_with(|| b.rssi.cmp(&a.rssi))
 }
 
+/// Returns true if an RSSI reading in dBm is physically valid.
+///
+/// Filters Bluetooth Core Spec sentinel `-127 dBm` (RSSI unavailable, frequently emitted by
+/// Intel/Windows BLE drivers) as well as impossible positive or ultra-low readings.
+pub fn is_valid_rssi(rssi: i16) -> bool {
+    (-110..=0).contains(&rssi)
+}
+
 /// Smooths RSSI with a 12 dB outlier clamp and adaptive EMA factor.
 pub fn smooth_rssi(prev: Option<f32>, raw: i16) -> f32 {
     let raw_f = raw as f32;
@@ -204,6 +212,15 @@ impl ProximityMonitor {
 
     /// Processes an incoming BLE advertisement event against an optional IRK resolver.
     pub fn ingest_event(&mut self, event: &BleAdvertisementEvent, resolver: Option<&IrkResolver>) {
+        if !is_valid_rssi(event.rssi) {
+            log::debug!(
+                "Ignoring BLE advertisement from {} with invalid RSSI sentinel ({} dBm).",
+                format_mac(event.mac),
+                event.rssi
+            );
+            return;
+        }
+
         let irk_matched = resolver.is_some_and(|r| r.matches_rpa(event.mac));
         let mac_str = format_mac(event.mac);
 
@@ -612,5 +629,55 @@ impl ProximityMonitor {
             seconds_since_last_packet: 12.0,
             status_text: "NO SIGNAL (Put your watch on your wrist)".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_rssi_filters_sentinels() {
+        assert!(!is_valid_rssi(-127));
+        assert!(!is_valid_rssi(-120));
+        assert!(!is_valid_rssi(10));
+        assert!(is_valid_rssi(-105));
+        assert!(is_valid_rssi(-58));
+        assert!(is_valid_rssi(-40));
+        assert!(is_valid_rssi(0));
+    }
+
+    #[test]
+    fn test_ingest_event_ignores_invalid_rssi_sentinel() {
+        let irk_hex = "ec0234a357c8ad05341010a60a397d9b";
+        let resolver = IrkResolver::from_hex(irk_hex).unwrap();
+        // Valid RPA for this IRK: prand 0x708194, hash 0x0dfbaa
+        let mac: u64 = 0x7081_940d_fbaa;
+        let mac_str = format_mac(mac);
+
+        let mut mon = ProximityMonitor::new();
+        let bad_event = BleAdvertisementEvent {
+            mac,
+            rssi: -127,
+            local_name: None,
+            apple_frame: None,
+            timestamp: Instant::now(),
+        };
+        mon.ingest_event(&bad_event, Some(&resolver));
+        assert!(mon.devices.is_empty());
+
+        let good_event = BleAdvertisementEvent {
+            mac,
+            rssi: -58,
+            local_name: None,
+            apple_frame: None,
+            timestamp: Instant::now(),
+        };
+        mon.ingest_event(&good_event, Some(&resolver));
+        assert_eq!(mon.devices.get(&mac_str).unwrap().device.rssi, -58);
+
+        // A subsequent -127 sentinel must not pull smoothed RSSI down
+        mon.ingest_event(&bad_event, Some(&resolver));
+        assert_eq!(mon.devices.get(&mac_str).unwrap().device.rssi, -58);
     }
 }

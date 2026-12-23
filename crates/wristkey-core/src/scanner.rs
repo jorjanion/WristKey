@@ -117,7 +117,13 @@ impl BleScanner {
                           args: windows::core::Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
                         if let Some(args) = args.as_ref() {
                             let mac = args.BluetoothAddress().unwrap_or(0);
-                            let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
+                            let Ok(rssi) = args.RawSignalStrengthInDBm() else {
+                                return Ok(());
+                            };
+                            // Filter Bluetooth Core Spec sentinel (-127 = RSSI unavailable) and invalid readings
+                            if !crate::proximity::is_valid_rssi(rssi) {
+                                return Ok(());
+                            }
 
                             let mut local_name: Option<String> = None;
                             let mut apple_frame: Option<AppleContinuityFrame> = None;
