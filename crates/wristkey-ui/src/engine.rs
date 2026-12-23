@@ -248,8 +248,11 @@ pub fn start_native_proximity_engine() {
                 if can_arm {
                     session_armed = true;
                     log::info!(
-                        "[NATIVE ENGINE] Session ARMED (RSSI: {:.1} dBm, require_on_wrist={}). Active protection online!",
+                        "[NATIVE ENGINE] Session ARMED [{}] (RSSI: {:.1} dBm, irk={}, continuity={}, require_on_wrist={}). Active protection online!",
+                        reading.current_mac,
                         reading.rssi,
+                        reading.irk_matched,
+                        reading.has_continuity_state,
                         settings.require_on_wrist
                     );
                 }
@@ -269,6 +272,7 @@ pub fn start_native_proximity_engine() {
 
                 let explicit_off_wrist = settings.require_on_wrist
                     && reading.is_confirmed_watch
+                    && reading.has_continuity_state
                     && (reading.explicitly_off_wrist || !reading.on_wrist)
                     && reading.seconds_since_last_packet <= 6.0;
 
@@ -279,7 +283,8 @@ pub fn start_native_proximity_engine() {
                     consecutive_away_ticks += 1;
                     if consecutive_away_ticks >= 6 {
                         log::warn!(
-                            "[NATIVE ENGINE] Watch removed from wrist or locked! Locking workstation."
+                            "[NATIVE ENGINE] Watch [{}] removed from wrist or locked! Locking workstation.",
+                            reading.current_mac
                         );
                         if lock_workstation().is_ok() {
                             consecutive_away_ticks = 0;
@@ -291,9 +296,12 @@ pub fn start_native_proximity_engine() {
                     consecutive_away_ticks += 1;
                     if consecutive_away_ticks >= 12 {
                         log::warn!(
-                            "[NATIVE ENGINE] Departure confirmed (RSSI: {:.1} dBm, Lost: {}). Locking workstation.",
+                            "[NATIVE ENGINE] Departure confirmed [{}] (RSSI: {:.1} dBm, Lost: {}, irk={}, continuity={}). Locking workstation.",
+                            reading.current_mac,
                             reading.rssi,
-                            reading.is_lost
+                            reading.is_lost,
+                            reading.irk_matched,
+                            reading.has_continuity_state
                         );
                         if lock_workstation().is_ok() {
                             consecutive_away_ticks = 0;

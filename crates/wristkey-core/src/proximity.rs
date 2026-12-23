@@ -35,6 +35,7 @@ pub struct ProximityReading {
     pub device_name: String,
     pub is_confirmed_watch: bool,
     pub irk_matched: bool,
+    pub has_continuity_state: bool,
     pub on_wrist: bool,
     pub is_unlocked: bool,
     pub explicitly_off_wrist: bool,
@@ -585,6 +586,14 @@ impl ProximityMonitor {
 
             let status_text = if is_lost {
                 "FAR / NO SIGNAL (Lock zone)".to_string()
+            } else if entry.device.irk_matched && !entry.has_continuity_state {
+                if is_near {
+                    "NEAR (IRK proximity · No wrist telemetry)".to_string()
+                } else if effective_rssi <= -76.0 {
+                    "MOVING AWAY (IRK proximity)".to_string()
+                } else {
+                    "MID RANGE (IRK proximity)".to_string()
+                }
             } else if !display_on_wrist {
                 "OFF WRIST (Lock zone)".to_string()
             } else if is_near {
@@ -600,6 +609,7 @@ impl ProximityMonitor {
                 device_name: display_name,
                 is_confirmed_watch: entry.device.is_confirmed_watch,
                 irk_matched: entry.device.irk_matched,
+                has_continuity_state: entry.has_continuity_state,
                 on_wrist: display_on_wrist,
                 is_unlocked: display_unlocked,
                 explicitly_off_wrist: entry.device.explicitly_off_wrist,
@@ -618,6 +628,7 @@ impl ProximityMonitor {
             device_name: "Searching for your Apple Watch...".to_string(),
             is_confirmed_watch: false,
             irk_matched: false,
+            has_continuity_state: false,
             on_wrist: false,
             is_unlocked: false,
             explicitly_off_wrist: false,
@@ -679,5 +690,11 @@ mod tests {
         // A subsequent -127 sentinel must not pull smoothed RSSI down
         mon.ingest_event(&bad_event, Some(&resolver));
         assert_eq!(mon.devices.get(&mac_str).unwrap().device.rssi, -58);
+
+        // IRK without Continuity reports has_continuity_state == false honestly
+        let reading = mon.live_proximity(None, -60.0, true);
+        assert!(reading.irk_matched);
+        assert!(!reading.has_continuity_state);
+        assert!(reading.status_text.contains("No wrist telemetry"));
     }
 }

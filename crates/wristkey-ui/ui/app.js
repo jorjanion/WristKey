@@ -232,6 +232,12 @@ function formatLiveDeviceName(reading) {
     if (reading.is_lost) {
         return t("dev.watch_lost");
     }
+    if (reading.irk_matched) {
+        if (reading.has_continuity_state === false) {
+            return t("dev.irk_connected");
+        }
+        return reading.on_wrist ? t("dev.irk_on_wrist") : t("dev.irk_idle");
+    }
     if (reading.is_confirmed_watch) {
         if (reading.on_wrist) return t("dev.watch_on_wrist");
         return reading.explicitly_off_wrist ? t("dev.watch_off_wrist") : t("dev.watch_idle");
@@ -1142,22 +1148,32 @@ async function pollLiveProximityOnce() {
             }
 
             if (dashWrist) {
-                if (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked && !reading.is_lost) {
+                const dashWristDesc = document.getElementById("dash-wrist-desc");
+                if (reading.irk_matched && reading.has_continuity_state === false && !reading.is_lost) {
+                    dashWrist.textContent = t("dash.val_wrist_irk_only");
+                    dashWrist.className = "dash-val";
+                    dashWrist.style.color = "var(--accent)";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_irk_only");
+                } else if (reading.is_confirmed_watch && reading.on_wrist && reading.is_unlocked && !reading.is_lost) {
                     dashWrist.textContent = t("dash.val_wrist_unlocked");
                     dashWrist.className = "dash-val green";
                     dashWrist.style.color = "";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_optical");
                 } else if (reading.is_confirmed_watch && reading.explicitly_off_wrist) {
                     dashWrist.textContent = t("dash.val_wrist_off");
                     dashWrist.className = "dash-val";
                     dashWrist.style.color = "var(--danger)";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_optical");
                 } else if (reading.is_confirmed_watch && !reading.is_lost) {
                     dashWrist.textContent = t("dash.val_wrist_idle");
                     dashWrist.className = "dash-val";
                     dashWrist.style.color = "var(--warning)";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_optical");
                 } else {
                     dashWrist.textContent = t("dash.searching_watch");
                     dashWrist.className = "dash-val";
                     dashWrist.style.color = "";
+                    if (dashWristDesc) dashWristDesc.textContent = t("dash.desc_optical");
                 }
             }
 
