@@ -1,7 +1,8 @@
 //! Unified BLE discovery, smoothing, and proximity evaluation engine shared across WristKey.
 
 use crate::continuity::{
-    AppleContinuityFrame, TYPE_FIND_MY, TYPE_MAGIC_SWITCH, TYPE_NEARBY_INFO, TYPE_PROXIMITY_PAIRING,
+    AppleContinuityFrame, ACTION_ACTIVITY_DISABLED, TYPE_FIND_MY, TYPE_MAGIC_SWITCH,
+    TYPE_NEARBY_INFO, TYPE_PROXIMITY_PAIRING,
 };
 use crate::crypto::{format_mac, IrkResolver};
 use crate::registry::hex_encode;
@@ -25,6 +26,7 @@ pub struct DiscoveredDevice {
     pub is_watch_candidate: bool,
     pub is_confirmed_watch: bool,
     pub has_continuity_state: bool,
+    pub activity_reporting_disabled: bool,
     pub device_type: String,
     pub last_seen_ms_ago: u64,
 }
@@ -36,6 +38,7 @@ pub struct ProximityReading {
     pub is_confirmed_watch: bool,
     pub irk_matched: bool,
     pub has_continuity_state: bool,
+    pub activity_reporting_disabled: bool,
     pub on_wrist: bool,
     pub is_unlocked: bool,
     pub explicitly_off_wrist: bool,
@@ -269,6 +272,7 @@ impl ProximityMonitor {
             prev_explicitly_off_wrist,
             prev_last_confirmed_on_wrist,
             prev_has_continuity_state,
+            prev_activity_disabled,
             prev_frame_type,
             prev_action_label,
             prev_raw_hex,
@@ -282,6 +286,7 @@ impl ProximityMonitor {
                 existing.device.explicitly_off_wrist,
                 existing.last_confirmed_on_wrist,
                 existing.has_continuity_state,
+                existing.device.activity_reporting_disabled,
                 Some(existing.device.frame_type.clone()),
                 Some(existing.device.action_label.clone()),
                 Some(existing.device.raw_hex.clone()),
@@ -290,7 +295,7 @@ impl ProximityMonitor {
             )
         } else {
             (
-                true, None, None, false, None, false, None, None, None, false, None,
+                true, None, None, false, None, false, false, None, None, None, false, None,
             )
         };
 
@@ -306,6 +311,7 @@ impl ProximityMonitor {
             explicitly_off_wrist,
             last_confirmed_on_wrist,
             has_continuity_state,
+            activity_reporting_disabled,
             is_confirmed_watch,
             frame_desc,
             action_label,
@@ -330,6 +336,7 @@ impl ProximityMonitor {
                 prev_last_confirmed_on_wrist
             };
             let has_continuity_state = prev_has_continuity_state || is_state_frame;
+            let activity_reporting_disabled = frame.action_code == Some(ACTION_ACTIVITY_DISABLED);
             let confirmed = irk_matched || was_confirmed || frame.is_confirmed_apple_watch();
             let frame_desc = format!("{} (0x{:02X})", frame.message_type_name, frame.message_type);
             let action_label = frame
@@ -343,6 +350,7 @@ impl ProximityMonitor {
                 explicitly_off_wrist,
                 last_confirmed_on_wrist,
                 has_continuity_state,
+                activity_reporting_disabled,
                 confirmed,
                 frame_desc,
                 action_label,
@@ -363,7 +371,7 @@ impl ProximityMonitor {
                     prev_action_label
                         .clone()
                         .unwrap_or_else(|| "IRK Match".to_string()),
-                    prev_raw_hex.unwrap_or_default(),
+                    prev_raw_hex.clone().unwrap_or_default(),
                 )
             } else {
                 (
@@ -375,12 +383,18 @@ impl ProximityMonitor {
                     String::new(),
                 )
             };
+            let activity_reporting_disabled = if prev_has_continuity_state {
+                prev_activity_disabled
+            } else {
+                false
+            };
             (
                 on_wrist,
                 is_unlocked,
                 explicitly_off_wrist,
                 prev_last_confirmed_on_wrist,
                 prev_has_continuity_state,
+                activity_reporting_disabled,
                 true,
                 frame_desc,
                 action_label,
@@ -412,6 +426,7 @@ impl ProximityMonitor {
         if is_new
             || prev_on_wrist != Some(on_wrist)
             || prev_action_label.as_deref() != Some(action_label.as_str())
+            || (irk_matched && prev_raw_hex.as_deref() != Some(raw_hex.as_str()))
         {
             log::info!(
                 "BLE Watch state [{}]: rssi={} dBm, confirmed={}, irk={}, continuity={}, on_wrist={}, unlocked={}, off_wrist={}, frame='{}', action='{}', dev_class={:?}, raw={}",
@@ -444,6 +459,7 @@ impl ProximityMonitor {
             is_watch_candidate: true,
             is_confirmed_watch,
             has_continuity_state,
+            activity_reporting_disabled,
             device_type: if is_confirmed_watch {
                 "apple_watch".to_string()
             } else {
@@ -493,6 +509,23 @@ impl ProximityMonitor {
         unlock_threshold_dbm: f32,
         has_irk_configured: bool,
     ) -> ProximityReading {
+        self.live_proximity_with_handoff(
+            selected_mac,
+            unlock_threshold_dbm,
+            has_irk_configured,
+            false,
+        )
+    }
+
+    /// Evaluates the live proximity reading, optionally allowing handoff to a desk-range
+    /// candidate MAC when `require_on_wrist` is disabled and the previous MAC rotated.
+    pub fn live_proximity_with_handoff(
+        &self,
+        selected_mac: Option<&str>,
+        unlock_threshold_dbm: f32,
+        has_irk_configured: bool,
+        allow_candidate_handoff: bool,
+    ) -> ProximityReading {
         let now = Instant::now();
 
         let irk_target = self
@@ -512,7 +545,8 @@ impl ProximityMonitor {
         };
 
         let pick_fresh_watch_handoff = |old_mac: &str| {
-            self.devices
+            let confirmed = self
+                .devices
                 .values()
                 .filter(|e| {
                     e.device.mac != old_mac
@@ -520,6 +554,19 @@ impl ProximityMonitor {
                         && e.device.on_wrist
                         && now.duration_since(e.last_seen).as_secs_f32() < 3.0
                         && e.device.rssi >= -65
+                })
+                .max_by(|a, b| a.device.rssi.cmp(&b.device.rssi));
+
+            if confirmed.is_some() || !allow_candidate_handoff {
+                return confirmed;
+            }
+
+            self.devices
+                .values()
+                .filter(|e| {
+                    e.device.mac != old_mac
+                        && now.duration_since(e.last_seen).as_secs_f32() < 3.0
+                        && e.device.rssi >= -55
                 })
                 .max_by(|a, b| a.device.rssi.cmp(&b.device.rssi))
         };
@@ -610,6 +657,7 @@ impl ProximityMonitor {
                 is_confirmed_watch: entry.device.is_confirmed_watch,
                 irk_matched: entry.device.irk_matched,
                 has_continuity_state: entry.has_continuity_state,
+                activity_reporting_disabled: entry.device.activity_reporting_disabled,
                 on_wrist: display_on_wrist,
                 is_unlocked: display_unlocked,
                 explicitly_off_wrist: entry.device.explicitly_off_wrist,
@@ -629,6 +677,7 @@ impl ProximityMonitor {
             is_confirmed_watch: false,
             irk_matched: false,
             has_continuity_state: false,
+            activity_reporting_disabled: false,
             on_wrist: false,
             is_unlocked: false,
             explicitly_off_wrist: false,
@@ -695,6 +744,67 @@ mod tests {
         let reading = mon.live_proximity(None, -60.0, true);
         assert!(reading.irk_matched);
         assert!(!reading.has_continuity_state);
+        assert!(!reading.activity_reporting_disabled);
         assert!(reading.status_text.contains("No wrist telemetry"));
+    }
+
+    #[test]
+    fn test_activity_reporting_disabled_flag_set_on_0x01() {
+        let irk_hex = "ec0234a357c8ad05341010a60a397d9b";
+        let resolver = IrkResolver::from_hex(irk_hex).unwrap();
+        let mac: u64 = 0x7081_940d_fbaa;
+        let mac_str = format_mac(mac);
+
+        let frame =
+            AppleContinuityFrame::parse(&[0x10, 0x06, 0x31, 0x1e, 0x08, 0xfe, 0xf2, 0xf3]).unwrap();
+        let mut mon = ProximityMonitor::new();
+        mon.ingest_event(
+            &BleAdvertisementEvent {
+                mac,
+                rssi: -52,
+                local_name: None,
+                apple_frame: Some(frame),
+                timestamp: Instant::now(),
+            },
+            Some(&resolver),
+        );
+
+        let dev = &mon.devices.get(&mac_str).unwrap().device;
+        assert!(dev.activity_reporting_disabled);
+
+        let reading = mon.live_proximity(None, -60.0, true);
+        assert!(reading.irk_matched);
+        assert!(reading.has_continuity_state);
+        assert!(reading.activity_reporting_disabled);
+    }
+
+    #[test]
+    fn test_candidate_handoff_only_when_allowed() {
+        let frame =
+            AppleContinuityFrame::parse(&[0x10, 0x06, 0x17, 0x1e, 0x08, 0x99, 0x25, 0x24]).unwrap();
+        let candidate_mac: u64 = 0x41BE_AB98_122B;
+        let candidate_mac_str = format_mac(candidate_mac);
+
+        let mut mon = ProximityMonitor::new();
+        mon.ingest_event(
+            &BleAdvertisementEvent {
+                mac: candidate_mac,
+                rssi: -45,
+                local_name: None,
+                apple_frame: Some(frame),
+                timestamp: Instant::now(),
+            },
+            None,
+        );
+
+        let strict =
+            mon.live_proximity_with_handoff(Some("AA:BB:CC:DD:EE:01"), -58.0, false, false);
+        assert!(strict.is_lost);
+        assert!(strict.current_mac.is_empty());
+
+        let relaxed =
+            mon.live_proximity_with_handoff(Some("AA:BB:CC:DD:EE:01"), -58.0, false, true);
+        assert!(!relaxed.is_lost);
+        assert_eq!(relaxed.current_mac, candidate_mac_str);
     }
 }

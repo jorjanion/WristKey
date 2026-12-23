@@ -102,10 +102,10 @@ pub fn discovered_devices() -> Vec<DiscoveredDevice> {
 }
 
 pub fn live_proximity(mac: Option<String>) -> ProximityReading {
-    let unlock_threshold_dbm = ENGINE_SETTINGS
+    let (unlock_threshold_dbm, require_on_wrist) = ENGINE_SETTINGS
         .lock()
-        .map(|s| s.unlock_threshold_dbm as f32)
-        .unwrap_or(-58.0);
+        .map(|s| (s.unlock_threshold_dbm as f32, s.require_on_wrist))
+        .unwrap_or((-58.0, true));
 
     let has_irk_configured = IRK_RESOLVER
         .lock()
@@ -114,9 +114,19 @@ pub fn live_proximity(mac: Option<String>) -> ProximityReading {
         .unwrap_or(false);
 
     if let Ok(mon) = MONITOR.lock() {
-        mon.live_proximity(mac.as_deref(), unlock_threshold_dbm, has_irk_configured)
+        mon.live_proximity_with_handoff(
+            mac.as_deref(),
+            unlock_threshold_dbm,
+            has_irk_configured,
+            !require_on_wrist,
+        )
     } else {
-        ProximityMonitor::new().live_proximity(None, unlock_threshold_dbm, has_irk_configured)
+        ProximityMonitor::new().live_proximity_with_handoff(
+            None,
+            unlock_threshold_dbm,
+            has_irk_configured,
+            !require_on_wrist,
+        )
     }
 }
 
@@ -424,6 +434,7 @@ mod tests {
                 is_watch_candidate: true,
                 is_confirmed_watch: spec.is_confirmed_watch,
                 has_continuity_state: true,
+                activity_reporting_disabled: false,
                 device_type: if spec.is_confirmed_watch {
                     "apple_watch".to_string()
                 } else {
