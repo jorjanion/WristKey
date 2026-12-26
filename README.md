@@ -190,7 +190,7 @@ We welcome contributions from the community! Check out our **[CONTRIBUTING.md](C
 ## Troubleshooting
 
 1. **Bluetooth Adapter Not Recognized:** Ensure your PC's Bluetooth adapter supports Bluetooth Low Energy (BLE 4.2 or higher).
-2. **Wrist Detection Disabled on Watch:** In the Apple Watch app on your iPhone, go to *Passcode* and ensure *Wrist Detection* is toggled **ON**.
+2. **Wrist Detection Disabled or Unavailable on Newer watchOS:** In the Apple Watch app on your iPhone, go to *Passcode* and ensure *Wrist Detection* is toggled **ON**. Note that on some newer Apple Watch models and watchOS versions (such as Series 10 on watchOS 27 without macOS Auto Unlock linked), Apple does not broadcast an unencrypted on-wrist flag in passive BLE advertisements. In that case, bind your watch's IRK in Step 1 and toggle **Require watch worn on wrist** **OFF** in the Dashboard to use reliable distance-based auto-lock.
 3. **Display Does Not Wake:** Ensure Windows Power & Sleep settings allow peripheral wake events.
 
 ---
